@@ -14,6 +14,10 @@
 // to get the old behaviour (the job ends in error). Anything that stops a score from being produced still throws: ffmpeg
 // failing, no log, a different number of video frames in the two files, missing files or tools, bad input values.
 // Minimums: mean (default 93, as before), min (default 50) and p1 (default 70); min and p1 are off when set to 0.
+// The scores are rounded to whole numbers (0.5 rounds up) before they are compared with the minimums, so a p1 of 87.87 passes
+// a minimum of 88 and 87.4 does not; without that a re-encode was started for a score that missed by a fraction of a point.
+// The job log still shows the exact scores, and the Flow Variables and the TDARR_VMAF_SCORE tag keep their two decimals: only the
+// comparison is rounded. A check that passes only because of the rounding is named in the job log.
 //
 // Minimums per quality tier: the input "Minimums per quality tier" lists lines such as better=90,75,85, meaning tier
 // better gets a minimum mean of 90, a minimum frame score (min) of 75 and a minimum p1 of 85 (always in that order: mean,
@@ -127,7 +131,7 @@ const details = () => ({
     + 'threads capped). Shows progress in the Tdarr worker, logs "VMAF score: mean= min= harmonic_mean= p1= n=" followed by the number of '
     + 'frames below each score in Count frames below, sets the Flow '
     + 'Variables user.vmafMean, user.vmafMin, user.vmafP1, user.vmafBelow and user.vmafWorst, and checks the mean, the lowest frame (min) and the 1st '
-    + 'percentile (p1) against their minimums: output 1 when all pass, output 2 when any fails. It still fails the job when '
+    + 'percentile (p1) against their minimums (the scores are rounded to whole numbers first): output 1 when all pass, output 2 when any fails. It still fails the job when '
     + 'ffmpeg fails or no score can be produced. '
     + 'Before scoring it counts the video frames of both files and fails the job when they differ. '
     + 'Choose the pixel format (yuv420p or yuv420p10le) and the model (the default one or the 4K one) per node.',
@@ -170,14 +174,14 @@ const details = () => ({
       type: 'number',
       defaultValue: '93',
       inputUI: { type: 'text' },
-      tooltip: 'The quality check fails (output 2) when the mean VMAF score is below this.',
+      tooltip: 'The quality check fails (output 2) when the mean VMAF score, rounded to a whole number, is below this.',
     },
     {
       name: 'minFrameScore',
       type: 'number',
       defaultValue: '50',
       inputUI: { type: 'text' },
-      tooltip: 'The quality check fails (output 2) when the lowest single-frame VMAF score (min) is below this. 0 = not checked. '
+      tooltip: 'The quality check fails (output 2) when the lowest single-frame VMAF score (min), rounded to a whole number, is below this. 0 = not checked. '
         + 'Uncalibrated starting value.',
     },
     {
@@ -185,7 +189,7 @@ const details = () => ({
       type: 'number',
       defaultValue: '70',
       inputUI: { type: 'text' },
-      tooltip: 'The quality check fails (output 2) when the 1st percentile of the per-frame VMAF scores (p1) is below this. '
+      tooltip: 'The quality check fails (output 2) when the 1st percentile of the per-frame VMAF scores (p1), rounded to a whole number, is below this. '
         + '0 = not checked. Uncalibrated starting value.',
     },
     {
@@ -415,6 +419,30 @@ const tierOf = (args) => {
   } catch (e) {
     return '';
   }
+};
+
+// The three quality checks. A score is rounded to a whole number (0.5 rounds up) before it is compared with its minimum, so a
+// score that misses by a fraction of a point passes: 87.87 against a minimum of 88 passes, 87.49 does not. The mean is always
+// checked; min and p1 only when their minimum is above 0. A score that is not a number fails. Returns { failed, savedByRounding }:
+// the texts of the checks that failed, and of the checks that passed only because of the rounding. fmt turns a score into text.
+const checkScores = (scores, minimums, fmt = String) => {
+  const failed = [];
+  const savedByRounding = [];
+  [
+    ['mean', scores.mean, minimums.minMean, true],
+    ['min', scores.min, minimums.minFrameScore, minimums.minFrameScore > 0],
+    ['p1', scores.p1, minimums.minP1, minimums.minP1 > 0],
+  ].forEach(([name, score, minimum, checked]) => {
+    if (!checked) return;
+    const rounded = Math.round(score);
+    const roundedText = Number.isFinite(rounded) ? ` (rounds to ${rounded})` : '';
+    if (rounded >= minimum) {
+      if (!(score >= minimum)) savedByRounding.push(`${name} ${fmt(score)}${roundedText} against a minimum of ${minimum}`);
+    } else {
+      failed.push(`${name} ${fmt(score)}${roundedText} is below the minimum ${minimum}`);
+    }
+  });
+  return { failed, savedByRounding };
 };
 
 // Reads libvmaf's JSON log (pretty printed: one `"vmaf": <number>` line per frame, then pooled_metrics) without loading
@@ -1127,11 +1155,10 @@ const plugin = async (args) => {
     if (worstText !== '') args.variables.user.vmafWorst = `worst=${worstText}`;
     else delete args.variables.user.vmafWorst;
 
-    // Quality checks: every check that fails is listed, then the file leaves through output 2 (see the header).
-    const failedChecks = [];
-    if (!(mean >= minMean)) failedChecks.push(`mean ${f(mean)} is below the minimum ${minMean}`);
-    if (minFrameScore > 0 && !(min >= minFrameScore)) failedChecks.push(`min ${f(min)} is below the minimum ${minFrameScore}`);
-    if (minP1 > 0 && !(p1 >= minP1)) failedChecks.push(`p1 ${f(p1)} is below the minimum ${minP1}`);
+    // Quality checks: every check that fails is listed, then the file leaves through output 2 (see the header). The scores are
+    // rounded to whole numbers before they are compared (see checkScores).
+    const { failed: failedChecks, savedByRounding } = checkScores({ mean, min, p1 }, { minMean, minFrameScore, minP1 }, f);
+    if (savedByRounding.length > 0) log(`passed only because the scores are rounded to whole numbers before the comparison: ${savedByRounding.join('; ')}`);
 
     if (typeof args.updateWorker === 'function') {
       try { args.updateWorker({ percentage: 100 }); } catch (e) { /* cosmetic */ }
@@ -1153,6 +1180,6 @@ const plugin = async (args) => {
 };
 
 module.exports = {
-  details, plugin, parseWorstSeconds, parseWorstCount, clock, findWorstWindows, parseFrameCount, countVideoFrames, planGeometry, planTagGeometry, parseMargins, readGlobalTags, probeVideoGeometry,
+  details, plugin, checkScores, parseWorstSeconds, parseWorstCount, clock, findWorstWindows, parseFrameCount, countVideoFrames, planGeometry, planTagGeometry, parseMargins, readGlobalTags, probeVideoGeometry,
   CUVID_DECODERS, UNSCORED_TEXT, UNSCORED_TAG_TEXT,
 };
