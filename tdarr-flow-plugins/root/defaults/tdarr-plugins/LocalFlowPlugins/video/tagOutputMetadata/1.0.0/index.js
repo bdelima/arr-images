@@ -7,6 +7,9 @@ const details = () => ({
     + 'removed the existing global tags (mkvmerge --no-global-tags). The TDARR_ tags the original file already carries are '
     + 'read first: when this run did not encode (the trail has no converter-encode-done), the tags that describe the earlier '
     + 'encode are kept, and TDARR_ENCODE_VERSION and TDARR_ENCODE_TRAIL keep that run\'s pipeline version and step trail. '
+    + 'When this run restored the original after an encode attempt (the trail has encoder-quality-bypass), the attempt\'s '
+    + 'TDARR_ENCODE_PARAMS, TDARR_QUALITY_TIER and TDARR_VMAF_SCORE are not written, because the file still holds the original video; '
+    + 'TDARR_TRAIL records the attempt. '
     + 'TDARR_PIPELINE_VERSION and TDARR_TRAIL always describe this run.',
   style: {
     borderColor: 'green',
@@ -63,6 +66,10 @@ const ENCODE_TAGS = [
   'TDARR_ENCODE_PARAMS', 'TDARR_QUALITY_TIER', 'TDARR_SOURCE_CLASS', 'TDARR_SOURCE_BPP', 'TDARR_SOURCE_VIDEO_KBPS',
   'TDARR_SOURCE_PEAK_KBPS', 'TDARR_SOURCE_FILE', 'TDARR_SIZE_RATIO', 'TDARR_VMAF_SCORE', 'TDARR_ENCODE_VERSION', 'TDARR_ENCODE_TRAIL',
 ];
+// Of those, the tags that only describe an encode attempt: the encoder settings, the quality tier it aimed for and its VMAF
+// score. When an attempt ended with the original restored, the file's video is the original, so these are not written
+// (the source tags and TDARR_TRAIL still are; the trail shows the attempt).
+const ATTEMPT_TAGS = ['TDARR_ENCODE_PARAMS', 'TDARR_QUALITY_TIER', 'TDARR_VMAF_SCORE'];
 // Tags that always describe the run that is writing them.
 const RUN_TAGS = ['TDARR_PIPELINE_VERSION', 'TDARR_TRAIL'];
 
@@ -141,8 +148,9 @@ const readExistingTags = async (args) => {
 };
 
 // Works out the tag list to write. fresh: this run's values; existing: the original's TDARR_ tags; encodedThisRun: whether
-// this run re-encoded the video. Returns { list: [[name, value], ...], kept: [names kept from the original] }.
-const mergeTags = ({ fresh, existing, encodedThisRun }) => {
+// this run re-encoded the video; restoredThisRun: whether an encode attempt in this run ended with the original restored.
+// Returns { list: [[name, value], ...], kept: [names kept from the original] }.
+const mergeTags = ({ fresh, existing, encodedThisRun, restoredThisRun }) => {
   const result = {};
   const kept = [];
   const known = new Set([...ENCODE_TAGS, ...RUN_TAGS]);
@@ -166,6 +174,7 @@ const mergeTags = ({ fresh, existing, encodedThisRun }) => {
     });
   } else {
     ENCODE_TAGS.forEach((name) => {
+      if (restoredThisRun && ATTEMPT_TAGS.includes(name)) return;
       if (fresh[name] !== undefined) result[name] = fresh[name];
     });
     if (encodedThisRun) {
@@ -234,10 +243,18 @@ const plugin = async (args) => {
   });
 
   const existing = await readExistingTags(args);
-  const encodedThisRun = trailHasLabel(v.tdarrTrail, 'converter-encode-done');
-  const merged = mergeTags({ fresh: freshTags, existing: existing.tags, encodedThisRun });
+  // The Encoder flow's "Mark step: Restored original" node (label encoder-quality-bypass) is the only place the original is put
+  // back after an attempt. The file then holds the original video whatever the trail says before it, so a restore wins.
+  const restoredThisRun = trailHasLabel(v.tdarrTrail, 'encoder-quality-bypass');
+  const encodedThisRun = !restoredThisRun && trailHasLabel(v.tdarrTrail, 'converter-encode-done');
+  const merged = mergeTags({
+    fresh: freshTags, existing: existing.tags, encodedThisRun, restoredThisRun,
+  });
   const tagList = merged.list;
-  args.jobLog(`Tag Output Metadata: ${encodedThisRun ? 'this run re-encoded the video, so the encode tags are rewritten' : 'this run did not re-encode the video'}; `
+  const runWords = restoredThisRun
+    ? 'this run tried to re-encode the video but restored the original, so the attempt\'s encode settings and VMAF score are not written'
+    : (encodedThisRun ? 'this run re-encoded the video, so the encode tags are rewritten' : 'this run did not re-encode the video');
+  args.jobLog(`Tag Output Metadata: ${runWords}; `
     + `the original file's TDARR_ tags: ${Object.keys(existing.tags).length} found (${existing.source}${existing.note ? `, ${existing.note}` : ''})`
     + `${merged.kept.length > 0 ? `; kept from the original: ${merged.kept.join(', ')}` : ''}`);
 
