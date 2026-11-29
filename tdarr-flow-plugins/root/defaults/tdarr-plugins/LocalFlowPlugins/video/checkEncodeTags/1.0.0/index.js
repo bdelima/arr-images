@@ -21,12 +21,14 @@ const details = () => ({
     {
       name: 'encodedWhen',
       type: 'string',
-      defaultValue: 'TDARR_ENCODE_PARAMS\nTDARR_ENCODE_TRAIL',
+      defaultValue: 'TDARR_ENCODE_TRAIL',
       inputUI: { type: 'textarea' },
       tooltip: 'The test for "already re-encoded", one entry per line. NAME means the tag is present with a value. '
         + 'NAME=value means the tag equals that value (not case sensitive); several values separated by | mean any of them, '
         + 'for example TDARR_QUALITY_TIER=better|best. Tag names are not case sensitive. '
-        + 'The default is the test Tag Output Metadata uses: TDARR_ENCODE_PARAMS or TDARR_ENCODE_TRAIL is present.',
+        + 'The default is TDARR_ENCODE_TRAIL: Tag Output Metadata writes it only on a run that re-encoded the video. '
+        + 'TDARR_ENCODE_PARAMS is not a good test on its own, because a file whose encode attempt ended with the original '
+        + 'restored can still carry it from before Tag Output Metadata stopped writing it on a restore.',
     },
     {
       name: 'match',
