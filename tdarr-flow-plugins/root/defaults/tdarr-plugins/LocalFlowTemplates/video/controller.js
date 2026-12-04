@@ -21,6 +21,7 @@
 // Synced to Bob's live "Controller (v16)" on 2026-11-19 (the version is stamped on at build, so the name here stays plain), after Classify Source got its ten new outputs (1 h264, 2 hevc, 3 hevc+HDR/DoVi, 4 hevc+DoVi 4/5, 5 av1, 6 av1+HDR/DoVi, 7 av1+DoVi 4/5, 8 legacy, 9 other/unrecognized, 10 other/unrecognized HDR/DoVi). Compared with the v15 template, only two Classify Source edges changed: output 2 now goes to Check Best Quality Tier (it went to Check Source Efficiency, edge id cyDhRyNN2, now vpihbUuhJ), and output 4 now goes to Go To Muxer (passthrough) (it went to Check Best Quality Tier, edge id XokWO5-kI, now blOWM4wH_). The other Classify Source edges are as in v15. This replaces the Classify Source routing described in the v15 note above. The key order inside "Check Clean Quality Tier" follows the live export. No node, position or setting changed.
 // Synced to Bob's live "Controller (v16)" on 2026-11-20 (the version is stamped on at build, so the name here stays plain). Compared with the previous template (20 nodes and 31 edges, now 19 and 29): "Check Best Quality Tier" (chkForceReencode) is gone together with its two edges (forceToClean, to Go To Muxer (passthrough), and sCVyxgHnN, to Check Source Efficiency). Four Classify Source edges changed, using the output meanings in the Controller (v16) note above: output 2 (hevc) now goes to Check Source Efficiency (it went to Check Best Quality Tier, edge vpihbUuhJ, now AM5Vodhgu); output 3 (hevc + HDR/DoVi) now goes to Check Source Efficiency (it went to Check Best Quality Tier, edge hevcNotHdrToForceCheck, now DFXYvUiH3); output 7 (av1 + Dolby Vision 4/5) now goes to Go To Muxer (passthrough) (it went to Check Source Efficiency, edge legacyNotHdrToConverter, now Aia2YQUi3); output 8 (legacy) now goes to Check Source Efficiency (it went to Go To Muxer (passthrough), edge legacyHdrToClean, now zUDTqFJT9). The other Classify Source edges (1 to Check Source Efficiency, 4, 5, 6, 9 and 10 to Go To Muxer (passthrough)) are as before, and both outputs of Check Source Efficiency still go to Go To Encoder. This replaces the Classify Source routing in the notes above. Eight node positions moved (Classify Source, Check Source Efficiency, Go To Encoder, Go To Muxer (passthrough), Fail Flow (no English audio), Split Streams (ffmpeg), Repair Language Tags, Check Clean Quality Tier); no other node or setting changed.
 // H.264 SEI/SPS splice repair, 2026-11-21, synced to Bob's live Controller as he pasted it (named "Controller (v18)"; the version is stamped on at build, so the name here stays plain). Compared with the previous template (19 nodes and 29 edges, now 21 and 34): two new nodes between Split Streams (ffmpeg) and Check Clean Quality Tier, "Detect H.264 SEI/SPS Splice" (scDetectSplice, Only Scan After An SEI Warning on, position 828,84) and "Fix H.264 SEI/SPS Splice" (scFixSplice, position 828,156). The edge from Split Streams (ffmpeg) straight to Check Clean Quality Tier (imC5002CI) is gone; Split Streams (ffmpeg) output 1 now goes to Detect (scSplitToDetect), Detect output 1 (repairable) to Fix (scDetect1ToFix), Detect outputs 2 (nothing to fix) and 3 (differs in a way not repaired here) to Check Clean Quality Tier (scDetect2ToTier, scDetect3ToTier), and Fix outputs 1 (fixed) and 2 (nothing to fix) to Check Clean Quality Tier (scFix1ToTier, scFix2ToTier), so both the Clean path and the Encoder path run on the repaired file. Detect output 3 therefore carries on to the Encoder unrepaired. Split Streams (ffmpeg) moved from 828,96 to 828,48; no other node or setting changed.
+// Synced to Bob's live "Controller (v18)" on 2026-12-04 (the version is stamped on at build, so the name here stays plain). Compared with the previous template: eight nodes are new, 29 nodes and 42 edges now (were 21 and 34). Fail av1 (Q0SFgckB8, Check Video Codec av1; output 1 goes to Fail Flow (reject av1) 9DRcsGkDu) and Already re-encoded? (fWxAr7mLl, Check Encode Tags with TDARR_ENCODE_TRAIL) now follow Mark step: quick health check done; Already re-encoded? output 1 goes to Add To Skiplist (gblu0JCso), outputs 2 and 3 to Require English Audio. Check Audio Dropouts (oqXeAMr5R, minEdgeStep 0.5) now sits between the language checks and Begin Command: Require English Audio output 1 and Repair Language Tags output 1 go to it, its output 1 goes to Begin Command and its output 2 to Fail Flow (bad audio) (Gg5H3UMPN). A new On Flow Error (XGPvyYFGY) leads to a Require Review (G8TWjAe7f). Edges ctrlE1b, scE2b and X3RF1hLd7 are replaced by the ones through the new nodes. Every other node setting is as before; 17 node positions moved (the flow editor layout).
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
 const details = () => ({
@@ -37,8 +38,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "6sLbd7Q3m",
         "position": {
-          "x": 612,
-          "y": -312
+          "x": 348,
+          "y": -324
         }
       },
       {
@@ -52,8 +53,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "Pu7lH9MsN",
         "position": {
-          "x": 612,
-          "y": -204
+          "x": 348,
+          "y": -216
         }
       },
       {
@@ -129,8 +130,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "ctrlMarkStart",
         "position": {
-          "x": 612,
-          "y": -240
+          "x": 348,
+          "y": -252
         }
       },
       {
@@ -144,8 +145,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "ctrlMarkHc",
         "position": {
-          "x": 612,
-          "y": -168
+          "x": 348,
+          "y": -180
         }
       },
       {
@@ -160,8 +161,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "ps-ThIC3R",
         "position": {
-          "x": 612,
-          "y": -276
+          "x": 348,
+          "y": -288
         }
       },
       {
@@ -175,8 +176,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scRequireEng",
         "position": {
-          "x": 612,
-          "y": -120
+          "x": 348,
+          "y": 12
         }
       },
       {
@@ -187,8 +188,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scFailNoEng",
         "position": {
-          "x": 828,
-          "y": -12
+          "x": 396,
+          "y": 156
         }
       },
       {
@@ -200,7 +201,7 @@ const details = () => ({
         "id": "scBegin",
         "position": {
           "x": 612,
-          "y": -36
+          "y": 24
         }
       },
       {
@@ -218,7 +219,7 @@ const details = () => ({
         "id": "scRemoveImages",
         "position": {
           "x": 612,
-          "y": 12
+          "y": 72
         }
       },
       {
@@ -236,7 +237,7 @@ const details = () => ({
         "id": "scRemoveAudio",
         "position": {
           "x": 612,
-          "y": 60
+          "y": 120
         }
       },
       {
@@ -251,7 +252,7 @@ const details = () => ({
         "id": "scRemoveUntagged",
         "position": {
           "x": 612,
-          "y": 108
+          "y": 168
         }
       },
       {
@@ -269,7 +270,7 @@ const details = () => ({
         "id": "scRemoveSubs",
         "position": {
           "x": 612,
-          "y": 144
+          "y": 204
         }
       },
       {
@@ -285,7 +286,7 @@ const details = () => ({
         "id": "scSplit",
         "position": {
           "x": 828,
-          "y": 48
+          "y": 72
         }
       },
       {
@@ -300,7 +301,7 @@ const details = () => ({
         "id": "scDetectSplice",
         "position": {
           "x": 828,
-          "y": 84
+          "y": 108
         }
       },
       {
@@ -312,7 +313,7 @@ const details = () => ({
         "id": "scFixSplice",
         "position": {
           "x": 828,
-          "y": 156
+          "y": 180
         }
       },
       {
@@ -323,8 +324,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "AmdPMw1wc",
         "position": {
-          "x": 828,
-          "y": -72
+          "x": 372,
+          "y": 84
         }
       },
       {
@@ -339,9 +340,114 @@ const details = () => ({
         "fpEnabled": true,
         "id": "Fu2JDoG05",
         "position": {
-          "x": 1056,
-          "y": -300
+          "x": 1068,
+          "y": -276
         }
+      },
+      {
+        "name": "On Flow Error",
+        "sourceRepo": "Community",
+        "pluginName": "onFlowError",
+        "version": "1.0.0",
+        "id": "XGPvyYFGY",
+        "position": {
+          "x": 804,
+          "y": -312
+        },
+        "fpEnabled": true
+      },
+      {
+        "name": "Require Review",
+        "sourceRepo": "Community",
+        "pluginName": "requireReview",
+        "version": "1.0.0",
+        "id": "G8TWjAe7f",
+        "position": {
+          "x": 804,
+          "y": -276
+        },
+        "fpEnabled": true
+      },
+      {
+        "name": "Fail av1",
+        "sourceRepo": "Community",
+        "pluginName": "checkVideoCodec",
+        "version": "1.0.0",
+        "id": "Q0SFgckB8",
+        "position": {
+          "x": 348,
+          "y": -132
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "codec": "av1"
+        }
+      },
+      {
+        "name": "Fail Flow (reject av1)",
+        "sourceRepo": "Community",
+        "pluginName": "failFlow",
+        "version": "1.0.0",
+        "id": "9DRcsGkDu",
+        "position": {
+          "x": 144,
+          "y": -204
+        },
+        "fpEnabled": true
+      },
+      {
+        "name": "Already re-encoded?",
+        "sourceRepo": "Local",
+        "pluginName": "checkEncodeTags",
+        "version": "1.0.0",
+        "id": "fWxAr7mLl",
+        "position": {
+          "x": 624,
+          "y": -180
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "encodedWhen": "TDARR_ENCODE_TRAIL"
+        }
+      },
+      {
+        "name": "Add To Skiplist",
+        "sourceRepo": "Community",
+        "pluginName": "processedAdd",
+        "version": "1.0.0",
+        "id": "gblu0JCso",
+        "position": {
+          "x": 540,
+          "y": -276
+        },
+        "fpEnabled": true
+      },
+      {
+        "name": "Check Audio Dropouts",
+        "sourceRepo": "Local",
+        "pluginName": "checkAudioDropouts",
+        "version": "1.0.0",
+        "id": "oqXeAMr5R",
+        "position": {
+          "x": 612,
+          "y": -36
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "minEdgeStep": "0.5"
+        }
+      },
+      {
+        "name": "Fail Flow (bad audio)",
+        "sourceRepo": "Community",
+        "pluginName": "failFlow",
+        "version": "1.0.0",
+        "id": "Gg5H3UMPN",
+        "position": {
+          "x": 816,
+          "y": -24
+        },
+        "fpEnabled": true
       }
     ],
     "flowEdges": [
@@ -388,13 +494,6 @@ const details = () => ({
         "id": "ctrlE1"
       },
       {
-        "source": "ctrlMarkHc",
-        "sourceHandle": "1",
-        "target": "scRequireEng",
-        "targetHandle": null,
-        "id": "ctrlE1b"
-      },
-      {
         "source": "ctrlMarkStart",
         "sourceHandle": "1",
         "target": "Pu7lH9MsN",
@@ -424,24 +523,10 @@ const details = () => ({
       },
       {
         "source": "scRequireEng",
-        "sourceHandle": "1",
-        "target": "scBegin",
-        "targetHandle": null,
-        "id": "scE2b"
-      },
-      {
-        "source": "scRequireEng",
         "sourceHandle": "2",
         "target": "AmdPMw1wc",
         "targetHandle": null,
         "id": "IK1yFZ3Bv"
-      },
-      {
-        "source": "AmdPMw1wc",
-        "sourceHandle": "1",
-        "target": "scBegin",
-        "targetHandle": null,
-        "id": "X3RF1hLd7"
       },
       {
         "source": "AmdPMw1wc",
@@ -582,6 +667,83 @@ const details = () => ({
         "target": "chkSrcEff",
         "targetHandle": null,
         "id": "AM5Vodhgu"
+      },
+      {
+        "source": "XGPvyYFGY",
+        "sourceHandle": "1",
+        "target": "G8TWjAe7f",
+        "targetHandle": null,
+        "id": "6CYf3m46n"
+      },
+      {
+        "source": "ctrlMarkHc",
+        "sourceHandle": "1",
+        "target": "Q0SFgckB8",
+        "targetHandle": null,
+        "id": "vswzJ8sGi"
+      },
+      {
+        "source": "Q0SFgckB8",
+        "sourceHandle": "1",
+        "target": "9DRcsGkDu",
+        "targetHandle": null,
+        "id": "ODmC-I9k2"
+      },
+      {
+        "source": "Q0SFgckB8",
+        "sourceHandle": "2",
+        "target": "fWxAr7mLl",
+        "targetHandle": null,
+        "id": "dsw1biQns"
+      },
+      {
+        "source": "fWxAr7mLl",
+        "sourceHandle": "2",
+        "target": "scRequireEng",
+        "targetHandle": null,
+        "id": "_pTZtGZ2r"
+      },
+      {
+        "source": "fWxAr7mLl",
+        "sourceHandle": "3",
+        "target": "scRequireEng",
+        "targetHandle": null,
+        "id": "T6MW7iXeX"
+      },
+      {
+        "source": "fWxAr7mLl",
+        "sourceHandle": "1",
+        "target": "gblu0JCso",
+        "targetHandle": null,
+        "id": "1zPVeWOGc"
+      },
+      {
+        "source": "scRequireEng",
+        "sourceHandle": "1",
+        "target": "oqXeAMr5R",
+        "targetHandle": null,
+        "id": "U7sWE5VM3"
+      },
+      {
+        "source": "AmdPMw1wc",
+        "sourceHandle": "1",
+        "target": "oqXeAMr5R",
+        "targetHandle": null,
+        "id": "ZDu7zWfEI"
+      },
+      {
+        "source": "oqXeAMr5R",
+        "sourceHandle": "1",
+        "target": "scBegin",
+        "targetHandle": null,
+        "id": "4rcfgpLVu"
+      },
+      {
+        "source": "oqXeAMr5R",
+        "sourceHandle": "2",
+        "target": "Gg5H3UMPN",
+        "targetHandle": null,
+        "id": "ZB061HSu3"
       }
     ]
   });
