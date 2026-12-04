@@ -20,6 +20,7 @@
 // Synced to Bob's live "Encoder (v14)" on 2026-11-19 (the previous template had 20 nodes, this one has 44; every node it had is unchanged apart from position, except the last Go To Flow node). The VMAF scoring and the size checks are in the Encoder now, not in the Muxer. After Execute (encode) the job is routed to a node tagged vmaf (Route to VMAF node, Mark Step: on vmaf node); Check Video Resolution and Check 10 Bit Video choose one of four Run VMAF Quality Check nodes, which score against the video-only file (Flow Variable videoOnlySource). A pass goes through Compare File Size To Source to Mark step: encode done, Route to same encoder (the node Save Current Node recorded), Allow sleep (Windows), Require Review and "Go to validator flow (re-encoded)", which is the Muxer's "Entry from Encoder Flow" (QgTm1GUmZ). A failed VMAF check goes through the other Compare File Size To Source and Route to same encoder, and Set Working File (the video-only file) puts it back in front of Begin Command (encode) for another encode; Set Quality Tier Offset and Set Re-Encode Offset sit between the node offsets and Tag Encode Settings. When Set Re-Encode Offset output 2 or a Compare File Size To Source output 2 is taken, the job goes through Mark step: Restored original and Restore original file (the video-only file) to Route to same encoder, Allow sleep (Windows), Require Review and "Go to validator flow (final merge)", the Muxer's "Entry from Controller Flow" (FShP88xbjPT), so the source is not re-encoded. The old "Returning to Controller Flow" node (pointing at the Controller's retFromConv) is gone. How the outputs of those nodes behave is what the node names and edges say; none of it was run for this note.
 // Flow ids, 2026-11-19: the three flows have readable ids, bdelima/Controller, bdelima/Encoder and bdelima/Muxer (they were HWxfel7zZ, 20ZN6oc41 and Yaax7LBej), and every Go To Flow node's flowId uses them. Ids written bdelima:Controller and so on were tried first: they imported, but the flow editor then opened the Controller for all three flows. Importing with Replace over a flow that still has the old id creates a new flow; the old one stays until it is deleted.
 // Synced to Bob's live "Encoder (v16)" on 2026-11-20 (the version is stamped on at build, so the name here stays plain; the Controller was not part of this sync). Compared with the previous template (44 nodes and 62 edges before and after): the file size check now runs right after Execute (encode), before the VMAF scoring. The new Compare File Size To Source node IKvxCVZdn (default inputs: the video-only source, 100%) takes the place of the old edge from Execute (encode) to Route to VMAF node: its output 1 goes to Route to VMAF node and its output 2 to Mark step: Restored original, so an encode that is not smaller than the video-only source is replaced before any VMAF run. The old size check after the VMAF scoring (p2Dk_Y6nL) is gone: a passing Run VMAF Quality Check (output 1) goes straight to Mark step: encode done, and a failing one (output 2) still goes to Compare File Size To Source Jdn7-QrUv, which now has Maximum size (% of reference) = 85 (output 1, smaller than 85% of the video-only source, goes to Route to same encoder; output 2 to Mark step: Restored original). Route to VMAF node asks for a GPU worker (was CPU or GPU). Run VMAF Quality Check settings: the 1080p 10-bit node is 80/90/95 (frame, p1, mean; was 70/85 with no mean) and, like the 1080p 8-bit node, has the tier lines better=92,70,85 / balanced=90,65,80 / smallest=88,60,75 (were 92,75,88 / 90,70,80 / 88,60,75); the 4K 8-bit node is 77/85/95 (was 80/85, no mean) and the 4K 10-bit node 77/90/95 (was 80/85, no mean). The Restore original file to Route to same encoder edge has a new id only. Node positions are the owner's own arrangement again.
+// Synced to Bob's live "Encoder (v1)" on 2026-12-04 (the version is stamped on at build, so the name here stays plain). Compared with the previous template: 46 nodes and 63 edges (were 44 and 62). New: On Flow Error (bveTa6vxh) leading to Require Review (Zu8DnQgQF). The two older Require Review nodes (nEHxHExS_, aGAurGL9m) are switched off (fpEnabled false). Set Quality Tier Offset now reads better=+1, balanced=+2, smaller=+3, smallest=+4 (was best=0, better=+1, balanced=+2, smallest=+4). The four Run VMAF Quality Check nodes carry the same thresholds: minimum mean 95, minimum frame score 75, minimum p1 88 and the tier list better=92,75,85, balanced=90,65,80, smaller=88,60,75, smallest=85,50,70 (before, the nodes had a minimum frame score of 80 or 77, a minimum p1 of 90 or 85 and shorter tier lists without smaller). No node positions changed.
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
 const details = () => ({
@@ -49,7 +50,7 @@ const details = () => ({
         "sourceRepo": "Community",
         "pluginName": "requireReview",
         "version": "1.0.0",
-        "fpEnabled": true,
+        "fpEnabled": false,
         "id": "nEHxHExS_",
         "position": {
           "x": 192,
@@ -430,7 +431,7 @@ const details = () => ({
         "pluginName": "setQualityWithTierOffset",
         "version": "1.0.0",
         "inputsDB": {
-          "tierOffsets": "best=0\nbetter=+1\nbalanced=+2\nsmallest=+4"
+          "tierOffsets": "better=+1\nbalanced=+2\nsmaller=+3\nsmallest=+4"
         },
         "fpEnabled": true,
         "id": "Qf53O8A67",
@@ -502,9 +503,9 @@ const details = () => ({
         "inputsDB": {
           "referenceFile": "{{{args.variables.user.videoOnlySource}}}",
           "pixelFormat": "yuv420p10le",
-          "minFrameScore": "80",
-          "minP1": "90",
-          "tierThresholds": "better=92,70,85\nbalanced=90,65,80\nsmallest=88,60,75",
+          "minFrameScore": "75",
+          "minP1": "88",
+          "tierThresholds": "better=92,75,85\nbalanced=90,65,80\nsmaller=88,60,75\nsmallest=85,50,70",
           "minMean": "95"
         },
         "fpEnabled": true,
@@ -521,10 +522,10 @@ const details = () => ({
         "version": "1.0.0",
         "inputsDB": {
           "referenceFile": "{{{args.variables.user.videoOnlySource}}}",
-          "minFrameScore": "80",
-          "minP1": "90",
+          "minFrameScore": "75",
+          "minP1": "88",
           "minMean": "95",
-          "tierThresholds": "better=92,70,85\nbalanced=90,65,80\nsmallest=88,60,75"
+          "tierThresholds": "better=92,75,85\nbalanced=90,65,80\nsmaller=88,60,75\nsmallest=85,50,70"
         },
         "fpEnabled": true,
         "id": "q6hn0d6Rx",
@@ -542,9 +543,9 @@ const details = () => ({
           "referenceFile": "{{{args.variables.user.videoOnlySource}}}",
           "pixelFormat": "yuv420p",
           "model": "vmaf_4k_v0.6.1",
-          "minFrameScore": "77",
-          "minP1": "85",
-          "tierThresholds": "better=92,75,88\nbalanced=90,70,80\nsmallest=88,60,75",
+          "minFrameScore": "75",
+          "minP1": "88",
+          "tierThresholds": "better=92,75,85\nbalanced=90,65,80\nsmaller=88,60,75\nsmallest=85,50,70",
           "minMean": "95"
         },
         "fpEnabled": true,
@@ -563,9 +564,9 @@ const details = () => ({
           "referenceFile": "{{{args.variables.user.videoOnlySource}}}",
           "pixelFormat": "yuv420p10le",
           "model": "vmaf_4k_v0.6.1",
-          "minFrameScore": "77",
-          "minP1": "90",
-          "tierThresholds": "better=92,75,88\nbalanced=90,70,80\nsmallest=88,60,75",
+          "minFrameScore": "75",
+          "minP1": "88",
+          "tierThresholds": "better=92,75,85\nbalanced=90,65,80\nsmaller=88,60,75\nsmallest=85,50,70",
           "minMean": "95"
         },
         "fpEnabled": true,
@@ -632,7 +633,7 @@ const details = () => ({
         "sourceRepo": "Community",
         "pluginName": "requireReview",
         "version": "1.0.0",
-        "fpEnabled": true,
+        "fpEnabled": false,
         "id": "aGAurGL9m",
         "position": {
           "x": -120,
@@ -707,10 +708,34 @@ const details = () => ({
         "sourceRepo": "Local",
         "pluginName": "compareFileSizeToSource",
         "version": "1.0.0",
+        "fpEnabled": true,
         "id": "IKvxCVZdn",
         "position": {
           "x": 972,
           "y": 396
+        }
+      },
+      {
+        "name": "On Flow Error",
+        "sourceRepo": "Community",
+        "pluginName": "onFlowError",
+        "version": "1.0.0",
+        "id": "bveTa6vxh",
+        "position": {
+          "x": 744,
+          "y": 552
+        },
+        "fpEnabled": true
+      },
+      {
+        "name": "Require Review",
+        "sourceRepo": "Community",
+        "pluginName": "requireReview",
+        "version": "1.0.0",
+        "id": "Zu8DnQgQF",
+        "position": {
+          "x": 744,
+          "y": 600
         },
         "fpEnabled": true
       }
@@ -1149,6 +1174,13 @@ const details = () => ({
         "target": "Z8P_D62AP",
         "targetHandle": null,
         "id": "4TLwkkkmf"
+      },
+      {
+        "source": "bveTa6vxh",
+        "sourceHandle": "1",
+        "target": "Zu8DnQgQF",
+        "targetHandle": null,
+        "id": "GzQkFEiW2"
       }
     ]
   });
