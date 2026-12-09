@@ -53,7 +53,7 @@
 // Two ways to score, chosen per run by whether the node has an NVIDIA GPU (the device file in the "GPU device file" input, by
 // default /dev/nvidiactl, exists inside the container): with one, the CUDA path (NVDEC decode, scale_cuda, libvmaf_cuda, one run
 // at a time under the lock file, as before); without one, the CPU path (software decode, the format filter, the plain libvmaf
-// filter, no lock). The CPU path is about seven times slower than the GPU one (one clip, 6 threads), so its threads are
+// filter, one run per node at a time under the CPU lock file). The CPU path is about seven times slower than the GPU one (one clip, 6 threads), so its threads are
 // limited to a share of the node's CPUs ("CPU path: percent of the node's CPUs") to leave room on the node. Both write the same per-frame JSON and everything after scoring
 // is the same. A GPU node whose CUDA run fails fails the job; it does not fall back to the CPU. Both paths need the
 // ffmpeg-vmaf-cuda binary from the tdarr-vmaf-cuda overlay (Tdarr's own ffmpeg has no libvmaf filter).
@@ -127,7 +127,7 @@
 const details = () => ({
   name: 'Run VMAF Quality Check',
   description: 'Scores the working file against the original library file (or the file named in Reference file) with ffmpeg-vmaf-cuda: on a node with an NVIDIA GPU '
-    + 'with libvmaf_cuda (one run at a time under a lock file), on a node without one with the CPU libvmaf filter (no lock, '
+    + 'with libvmaf_cuda (one run at a time under a lock file), on a node without one with the CPU libvmaf filter (one run per node at a time under a lock file, '
     + 'threads capped). Shows progress in the Tdarr worker, logs "VMAF score: mean= min= harmonic_mean= p1= n=" followed by the number of '
     + 'frames below each score in Count frames below, sets the Flow '
     + 'Variables user.vmafMean, user.vmafMin, user.vmafP1, user.vmafBelow and user.vmafWorst, and checks the mean, the lowest frame (min) and the 1st '
@@ -264,14 +264,33 @@ const details = () => ({
       type: 'string',
       defaultValue: 'flock',
       inputUI: { type: 'text' },
-      tooltip: 'flock, found on the PATH unless a full path is given. Only used on the GPU path.',
+      tooltip: 'flock, found on the PATH unless a full path is given. Used for the GPU lock and the CPU lock.',
     },
     {
       name: 'lockFile',
       type: 'string',
       defaultValue: '/temp/vmaf-cuda.lock',
       inputUI: { type: 'text' },
-      tooltip: 'GPU path only: one VMAF run holds this lock at a time (there is one GPU); others wait for it. The CPU path takes no lock.',
+      tooltip: 'GPU path only: one VMAF run holds this lock at a time (there is one GPU); others wait for it.',
+    },
+    {
+      name: 'cpuLockFile',
+      label: 'CPU path: lock file',
+      type: 'string',
+      defaultValue: '/temp/vmaf-cpu-{node}.lock',
+      inputUI: { type: 'text' },
+      tooltip: 'CPU path: one VMAF run on this node holds this lock at a time; another waits for it, so a node never scores two '
+        + 'files on its CPU at once. {node} is replaced by the node name: /temp is shared by all nodes, and without {node} every '
+        + 'node would wait for the same lock. Empty: no lock (not recommended).',
+    },
+    {
+      name: 'reservationDir',
+      label: 'CPU path: Route VMAF Job reservation directory',
+      type: 'string',
+      defaultValue: '/temp/.tdarr-routing/vmaf-cpu',
+      inputUI: { type: 'text' },
+      tooltip: 'The same directory as in Route VMAF Job. When a CPU score ends, the reservation of this node there is removed if it '
+        + 'names this job, so the node can take the next one. Empty: nothing is removed.',
     },
     {
       name: 'gpuDevice',
@@ -289,8 +308,8 @@ const details = () => ({
       defaultValue: '50',
       inputUI: { type: 'text' },
       tooltip: 'The share of the node CPUs libvmaf may use on the CPU path: a whole number from 1 to 100, rounded to a whole number of '
-        + 'threads and at least 1. 100 = all of them. The CPU path takes no lock, so a lower number leaves room for other work and for '
-        + 'another run at the same time. One clip scored at 47 fps on 6 threads at 1080p.',
+        + 'threads and at least 1. 100 = all of them. A lower number leaves room for other work on the node (one CPU run at a time, '
+        + 'under the CPU lock file). One clip scored at 47 fps on 6 threads at 1080p.',
     },
     {
       name: 'frameStep',
@@ -794,6 +813,31 @@ const plugin = async (args) => {
   const ffmpegPath = String(args.inputs.ffmpegPath).trim();
   const flockPath = String(args.inputs.flockPath).trim();
   const lockFile = String(args.inputs.lockFile).trim();
+  const nodeName = (() => {
+    try {
+      return String((args.configVars && args.configVars.config && args.configVars.config.nodeName)
+        || (args.config && args.config.nodeName) || '').trim();
+    } catch (e) { return ''; }
+  })();
+  const cpuLockFile = String(args.inputs.cpuLockFile === undefined || args.inputs.cpuLockFile === null ? '' : args.inputs.cpuLockFile)
+    .trim().replace(/\{node\}/g, (nodeName || 'unknown-node').replace(/[^A-Za-z0-9._-]/g, '_'));
+  const reservationDir = String(args.inputs.reservationDir === undefined || args.inputs.reservationDir === null ? '' : args.inputs.reservationDir).trim();
+  // This node's Route VMAF Job reservation, removed when the CPU score ends if it names this job (see Route VMAF Job).
+  const releaseReservation = () => {
+    if (reservationDir === '' || nodeName === '') return;
+    const d = path.join(reservationDir, nodeName.toLowerCase());
+    try {
+      const owner = JSON.parse(fs.readFileSync(path.join(d, 'owner.json'), 'utf8'));
+      const jobId = String((args.job && args.job.jobId) || '');
+      if (String(owner.jobId) !== jobId) return;
+      const aside = `${d}.released-${jobId}-${Date.now()}`;
+      fs.renameSync(d, aside);
+      fs.rmSync(aside, { recursive: true, force: true });
+      log(`released this node's VMAF CPU reservation (${d})`);
+    } catch (e) {
+      if (e.code !== 'ENOENT') log(`could not release the reservation in ${d}: ${e.code || e.message}`);
+    }
+  };
   const tempDir = String(args.inputs.tempDir).trim().replace(/\/+$/, '') || '/';
   const gpuDevice = String(args.inputs.gpuDevice).trim();
   const cpuPercent = num(args.inputs.cpuPercent);
@@ -937,7 +981,9 @@ const plugin = async (args) => {
     log(`no NVDEC decoder in this plugin's table for ${noDecoder.map((side) => `the codec "${crops[side].codec}" of the ${side === 'ref' ? 'reference' : 'working file'}`).join(' and ')}, `
       + 'which has to be cropped, so this pair is scored on the CPU path for this run');
   }
-  if (useGpu) {
+  // the lock this run waits for: the GPU lock, or on the CPU path the CPU lock (one CPU score per node at a time)
+  const runLock = useGpu ? lockFile : cpuLockFile;
+  if (runLock !== '') {
     if (path.isAbsolute(flockPath)) {
       if (!fs.existsSync(flockPath)) fail(`${flockPath} does not exist on this node`);
     } else if (!String(process.env.PATH || '').split(':').some((d) => d && fs.existsSync(path.join(d, flockPath)))) {
@@ -1034,7 +1080,7 @@ const plugin = async (args) => {
 
   log(`${model === 'default' ? 'default model' : model}, ${pixelFormat}, frames paired by number at ${rate.text} fps${step > 1 ? `, every ${ordinal(step)} frame scored` : ''}, minimum mean ${minMean}, min ${minFrameScore > 0 ? minFrameScore : 'not checked'}, p1 ${minP1 > 0 ? minP1 : 'not checked'}${tierNote}; `
     + `${distorted} against ${reference}${duration > 0 ? '' : ' (duration unknown, so no percentage)'}`);
-  log(useGpu ? `waiting for ${lockFile} if another VMAF run holds it, then ${ffmpegPath} runs` : `${ffmpegPath} runs now (the CPU path takes no lock)`);
+  log(runLock !== '' ? `waiting for ${runLock} if another VMAF run holds it, then ${ffmpegPath} runs` : `${ffmpegPath} runs now (no CPU lock file is set)`);
 
   // The helper's updateETA stats outputFilePath on every progress tick and sends the worker that file's size and an estimated
   // final size (size / percentage, kept from the first tick unless the size changes), which the worker shows as the C: and T:
@@ -1042,8 +1088,8 @@ const plugin = async (args) => {
   // file would be read as a growing output and show nonsense like C:5000%. A path that never exists makes the helper send 0.
   const noOutputFile = `${vmafLog}.no-output-file`;
   const cli = new CLI({
-    cli: useGpu ? flockPath : ffmpegPath,
-    spawnArgs: useGpu ? [lockFile, ffmpegPath, ...ffArgs] : ffArgs,
+    cli: runLock !== '' ? flockPath : ffmpegPath,
+    spawnArgs: runLock !== '' ? [runLock, ffmpegPath, ...ffArgs] : ffArgs,
     spawnOpts: {},
     jobLog: args.jobLog,
     outputFilePath: noOutputFile,
@@ -1070,7 +1116,7 @@ const plugin = async (args) => {
       if (times.length === 0) return;
       if (!scoring) {
         scoring = true;
-        log(useGpu ? `scoring started after ${Math.round((Date.now() - startedAt) / 1000)} s of waiting for the lock` : 'scoring started');
+        log(runLock !== '' ? `scoring started after ${Math.round((Date.now() - startedAt) / 1000)} s of waiting for the lock` : 'scoring started');
       }
       if (!(duration > 0)) return;
       const t = times[times.length - 1];
@@ -1171,6 +1217,7 @@ const plugin = async (args) => {
       + `${minFrameScore > 0 ? ', min' : ''}${minP1 > 0 ? ', p1' : ''} at or above their minimums; leaving through output 1`);
     return { outputFileObj: args.inputFileObj, outputNumber: 1, variables: args.variables };
   } finally {
+    if (!useGpu) releaseReservation();
     try {
       fs.unlinkSync(vmafLog);
     } catch (e) {
