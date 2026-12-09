@@ -2,7 +2,7 @@
  * Route VMAF Job — Local Flow Plugin
  *
  * Decides where a VMAF score is run and sends the job there by requeueing it: the CUDA node by default
- * (requireGPU,vmaf,<GPU node>), and a CPU node (requireCPU,vmaf-cpu,<node>) once the CUDA node has a queue. Put it directly
+ * (requireGPU,vmaf,<GPU node>), and a CPU node (requireCPU,vmaf,<node>) once the CUDA node has a queue and the CPU node would finish the job first. Put it directly
  * before the Run VMAF steps, in place of a Tags node: after a requeue the flow carries on at the node AFTER this one.
  *
  * It reads the node list (GET /api/v2/get-nodes) and the staged jobs (cruddb getAll StagedJSONDB), where a job waiting for
@@ -10,11 +10,16 @@
  *
  * 1. VMAF jobs on the GPU node = its busy workers whose step name mentions VMAF, plus the jobs waiting for it (by name, or
  *    with the tag vmaf and no node). Fewer than the queue depth: the GPU node.
- * 2. Otherwise the first CPU node, in the configured order, that is healthy, carries vmaf-cpu and its own name as tags, has
- *    a free CPU slot and has no VMAF job running or waiting.
- * 3. Otherwise whichever finishes this job first: what the node's VMAF jobs still need + its waiting VMAF jobs + this job,
- *    each at the node's rate. Without a rate for the GPU node no comparison is made and the job goes to the GPU node; a CPU
- *    node without a rate is left out.
+ * 2. Otherwise the open CPU nodes: in the configured order, healthy, carrying vmaf and its own name as tags, with a free CPU
+ *    slot and fewer VMAF jobs than the CPU queue depth (default 1). Only VMAF jobs on CPU workers count: running ones, and
+ *    ones waiting for the node with requireCPU.
+ * 3. Between the GPU node and the open CPU nodes, whichever finishes this job first: what the node's VMAF jobs still need +
+ *    its waiting VMAF jobs + this job, each at the node's rate. A CPU node is picked only if it finishes first. Without a
+ *    rate for the GPU node no comparison is made, and a CPU node without a rate is left out of it.
+ * 4. When the GPU node is the pick (or no comparison can be made, or no CPU node is open): pin to it if it has a free GPU
+ *    worker (its GPU worker limit minus its busy GPU workers minus the jobs waiting for it by name), otherwise pin nothing:
+ *    the job goes back to the queued state with requireGPU,vmaf and no node name. When the GPU node itself is not usable,
+ *    the first open CPU node is picked.
  *
  * Resolution and bit depth change scoring speed a lot, so work is counted in 1080p 8-bit frames:
  * frames x (width x height / 2073600), times the node's 10-bit factor when scored at 10 bits. A node's rate line gives its
@@ -82,7 +87,15 @@ const details = () => ({
       type: 'string',
       defaultValue: 'drakebay-gpu, ojochal-gpu',
       inputUI: { type: 'text' },
-      tooltip: 'Tried in this order. Each must carry the tags vmaf-cpu and its own name.',
+      tooltip: 'Tried in this order. Each must carry the tags vmaf and its own name.',
+    },
+    {
+      label: 'CPU queue depth',
+      name: 'cpuQueueDepth',
+      type: 'number',
+      defaultValue: '1',
+      inputUI: { type: 'text' },
+      tooltip: 'VMAF jobs running on CPU workers plus waiting for CPU workers, per CPU node, before the node counts as full.',
     },
     {
       label: 'VMAF rates',
@@ -91,7 +104,7 @@ const details = () => ({
       defaultValue: '',
       inputUI: { type: 'textarea', style: { height: '80px' } },
       tooltip: 'One line per node: node=1080p 8-bit fps, 4K 10-bit fps - e.g. drakebay-gpu=210,25. The second figure is '
-        + 'optional (the 10-bit factor is used without it). Used only when every CPU node is busy.',
+        + 'optional (the 10-bit factor is used without it). Used to compare when the GPU node and the open CPU nodes would finish a job.',
     },
     {
       label: '10-bit factor',
@@ -219,6 +232,7 @@ const readNodes = (nodesJson) => Object.values(nodesJson || {}).map((n) => ({
   paused: n.nodePaused === true,
   lastSeen: Number(n.lastSeenTime) || 0,
   cpuLimit: Number((n.workerLimits || {}).transcodecpu) || 0,
+  gpuLimit: Number((n.workerLimits || {}).transcodegpu) || 0,
   workers: Object.values(n.workers || {}).filter((w) => w && w.idle !== true),
 }));
 
@@ -237,7 +251,7 @@ const stagedFileByJob = (staged) => new Map((Array.isArray(staged) ? staged : []
  * The decision, with no I/O. Returns { pick, notes }: pick is { kind: 'gpu' | 'cpu', name, tag, why } or null.
  */
 const chooseVmafNode = ({
-  nodes, queued, files, rates, file, jobId, now, silentSeconds, gpuNode, cpuNodes, queueDepth, bitDepthFactor,
+  nodes, queued, files, rates, file, jobId, now, silentSeconds, gpuNode, cpuNodes, queueDepth, cpuQueueDepth, bitDepthFactor,
 }) => {
   const notes = [];
   const byName = new Map(nodes.map((n) => [lower(n.name), n]));
@@ -245,7 +259,7 @@ const chooseVmafNode = ({
   const others = (n) => n.workers.filter((w) => jobOf(w) !== jobId);
   const scoring = (n) => others(n).filter((w) => /vmaf/i.test(String(w.status || '')));
   const waitingFor = (key) => queued.filter((q) => q.jobId !== jobId && q.tags.includes(key));
-  const waitingScores = (key) => waitingFor(key).filter((q) => q.tags.includes('vmaf') || q.tags.includes('vmaf-cpu'));
+  const waitingScores = (key) => waitingFor(key).filter((q) => q.tags.includes('vmaf'));
 
   // A node that can be sent to, or null with the reason noted.
   const usable = (name, tag) => {
@@ -276,23 +290,29 @@ const chooseVmafNode = ({
     if (onGpu < queueDepth) return { pick: { kind: 'gpu', name: gpu.name, tag: gpu.tag, why: 'the GPU queue has room' }, notes };
   }
 
-  const cpus = cpuNodes.map((name) => usable(name, 'vmaf-cpu')).filter(Boolean);
+  const cpus = cpuNodes.map((name) => usable(name, 'vmaf')).filter(Boolean);
   const cpuPick = (c, why) => ({ pick: { kind: 'cpu', name: c.name, tag: c.tag, why }, notes });
-  for (let i = 0; i < cpus.length; i += 1) {
-    const c = cpus[i];
+  // Open CPU nodes: a free CPU slot and fewer VMAF jobs on CPU workers (running, or waiting for a CPU worker) than the depth.
+  const open = cpus.filter((c) => {
     const busyCpu = others(c.node).filter((w) => w.workerType === 'transcodecpu').length;
     const pinnedCpu = waitingFor(c.key).filter((q) => q.tags.some((t) => t.startsWith('requirecpu'))).length;
     const free = c.node.cpuLimit - busyCpu - pinnedCpu;
-    const jobs = scoring(c.node).length + waitingScores(c.key).length;
-    notes.push(`${c.name}: free CPU slots ${free}, VMAF jobs ${jobs}`);
-    if (free > 0 && jobs === 0) return cpuPick(c, gpu ? 'the GPU queue is full and this CPU node is open' : 'the GPU node is not usable');
-  }
+    const jobs = scoring(c.node).filter((w) => w.workerType === 'transcodecpu').length + pinnedCpu;
+    notes.push(`${c.name}: free CPU slots ${free}, VMAF jobs on CPU ${jobs}, CPU queue depth ${cpuQueueDepth}`);
+    return free > 0 && jobs < cpuQueueDepth;
+  });
 
-  if (!gpu) return { pick: null, notes };
+  if (!gpu) return open.length > 0 ? cpuPick(open[0], 'the GPU node is not usable') : { pick: null, notes };
   const toGpu = (why) => ({ pick: { kind: 'gpu', name: gpu.name, tag: gpu.tag, why }, notes });
-  if (cpus.length === 0) return toGpu('no CPU node is usable');
+  // The GPU node when it has a free GPU worker, otherwise no pin: the job goes back to the queued state.
+  const busyGpu = others(gpu.node).filter((w) => w.workerType === 'transcodegpu').length;
+  const freeGpu = gpu.node.gpuLimit - busyGpu - waitingFor(gpu.key).filter((q) => q.tags.some((t) => t.startsWith('requiregpu'))).length;
+  notes.push(`${gpu.name}: free GPU workers ${freeGpu}`);
+  const gpuOrQueue = (why) => (freeGpu > 0 ? toGpu(why)
+    : { pick: { kind: 'queue', name: '', tag: '', why: `${why}, but the GPU node has no free GPU worker` }, notes });
+  if (open.length === 0) return gpuOrQueue('no CPU node is open');
   const gpuRate = rates.get(gpu.key);
-  if (!gpuRate) return toGpu('no VMAF rate entered for the GPU node, so completion times cannot be compared');
+  if (!gpuRate) return gpuOrQueue('no VMAF rate entered for the GPU node, so completion times cannot be compared');
 
   // Seconds until a node would finish this job: its running VMAF jobs (their ETA, else the work left of one just started or
   // waiting for the GPU lock), then its waiting ones, then this one.
@@ -313,7 +333,7 @@ const chooseVmafNode = ({
   notes.push(`${gpu.name} would finish this job in ${Math.round(gpuSeconds)} s`);
 
   let best = null;
-  cpus.forEach((c) => {
+  open.forEach((c) => {
     const rate = rates.get(c.key);
     if (!rate) { notes.push(`${c.name}: no VMAF rate entered, left out of the comparison`); return; }
     const seconds = secondsFor(c.node, waitingScores(c.key), rate);
@@ -321,7 +341,7 @@ const chooseVmafNode = ({
     if (best === null || seconds < best.seconds) best = { c, seconds };
   });
   if (best !== null && best.seconds < gpuSeconds) return cpuPick(best.c, 'it finishes this job first');
-  return toGpu('it finishes this job first');
+  return gpuOrQueue('the GPU node finishes this job first');
 };
 
 // One JSON request with an overall deadline. Resolves { body, status, ms, now } (now: the server's clock).
@@ -405,6 +425,7 @@ const plugin = async (args) => {
     const gpuNode = String(args.inputs.gpuNode || '').trim();
     const cpuNodes = String(args.inputs.cpuNodes || '').split(/[,;\r\n]+/).map((s) => s.trim()).filter((s) => s !== '');
     const queueDepth = number('queueDepth', 5, 0);
+    const cpuQueueDepth = number('cpuQueueDepth', 1, 0);
     const silentSeconds = number('silentSeconds', 120, 1);
     const timeoutMs = number('timeoutSeconds', 5, 0.1) * 1000;
     const rates = parseRates(args.inputs.vmafRates, log);
@@ -435,13 +456,15 @@ const plugin = async (args) => {
       gpuNode,
       cpuNodes,
       queueDepth,
+      cpuQueueDepth,
     });
     notes.forEach(log);
     if (!pick) return noPin('no node is usable');
-    log(`pick ${pick.name}: ${pick.why}`);
+    log(`pick ${pick.kind === 'queue' ? 'no node' : pick.name}: ${pick.why}`);
+    if (pick.kind === 'queue') return requeue('requireGPU,vmaf', 'the job is left unpinned');
     const worker = pick.kind === 'gpu' ? 'transcodegpu' : 'transcodecpu';
     if (lower(pick.name) === lower(here) && args.workerType === worker) return stay('the pick is the node this job is on');
-    const tags = pick.kind === 'gpu' ? `requireGPU,vmaf,${pick.tag}` : `requireCPU,vmaf-cpu,${pick.tag}`;
+    const tags = pick.kind === 'gpu' ? `requireGPU,vmaf,${pick.tag}` : `requireCPU,vmaf,${pick.tag}`;
     return requeue(tags, `pick ${pick.name}`);
   } catch (error) {
     return noPin(`routing failed (${error && error.message ? error.message : error})`);
