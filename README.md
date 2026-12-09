@@ -553,7 +553,7 @@ Several overlays are separated by `|`. Put it on the server container only; remo
   steps ran. `markStep` appends one numbered entry (`seq|label|node|worker|UTC time`) to the Flow Variable `tdarrTrail` at the point it
   is placed, and `requireTrail` fails the flow (output 2, wired to Fail Flow) unless the labels it is given are in the trail in that
   order; the order comes from the sequence numbers, not from any clock. The Controller, Encoder and Muxer templates carry the
-  stamps, the Muxer ends in a `requireTrail` gate (`validator-hc-queue`, then `validator-hc-done`)
+  stamps, the Muxer ends in a `requireTrail` gate (`muxer-hc-queue`, then `muxer-hc-done`)
   in front of Tag Output Metadata (both Muxer entries, re-encoded and final merge, go through the same health check and gate; the 0.6.0 flow also required `validator-back-local` there and failed every passthrough file, so it is not required), and Tag Output Metadata adds its own closing entry and writes the whole trail into the file's
   `TDARR_TRAIL` tag. Read it back with `tdarr-ffmpeg -i <file> 2>&1 | grep -i TDARR_TRAIL`. The time in an entry is the clock of the
   node that ran the step, so it is comparable between nodes only when their clocks agree.

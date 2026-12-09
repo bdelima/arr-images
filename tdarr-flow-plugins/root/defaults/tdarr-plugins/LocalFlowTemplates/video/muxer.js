@@ -11,6 +11,8 @@
 // Flow ids, 2026-11-19: the three flows have readable ids, bdelima/Controller, bdelima/Encoder and bdelima/Muxer (they were HWxfel7zZ, 20ZN6oc41 and Yaax7LBej), and every Go To Flow node's flowId uses them. Ids written bdelima:Controller and so on were tried first: they imported, but the flow editor then opened the Controller for all three flows. Importing with Replace over a flow that still has the old id creates a new flow; the old one stays until it is deleted.
 // Synced to Bob's live "Muxer (v17)" on 2026-11-19 (the version is stamped on at build, so the name here stays plain), after Classify Source got its ten new outputs. Compared with the previous template, only two Classify Source edges changed: output 2 now goes to Route to local node (merge) (it went to Route to local node (inject), edge id injE00, now MjRToxD_v) and output 3 now goes to Route to local node (inject) (it went to Route to local node (merge), edge id vW8eDUflT, now s7yzStjD_). The other Classify Source edges (1, 5, 7, 9 to the merge route, 4, 6, 8, 10 to the inject route) are as before. This replaces the output routing described in the second note above (outputs 2, 4, 6, 8 and 10 to the re-injection). No node, position or setting changed.
 // Synced to Bob's live "Muxer (v17)" on 2026-11-20 (the version is stamped on at build, so the name here stays plain; the Controller was not part of this sync). Compared with the previous template: a Require Review node (gpK2HFLby) now sits between DoVi/HDR: Clean Up Work Files (injClean) and Mark step: on local node (merge) (valMarkPT), so the re-injected file waits for review before the merge (edge injE29 is replaced by WbgUz1MXR, Clean Up to Require Review, and hs1rfB9x-, Require Review to Mark step). This is a Require Review node in the live flow again, which the first note above says the flow no longer has. 37 nodes and 54 edges (were 36 and 53). Two node positions moved (Fail Flow, Clean Up Work Files).
+// Synced to Bob's live "Muxer (v1)" on 2026-12-04 (the version is stamped on at build, so the name here stays plain). Compared with the previous template: 39 nodes and 55 edges (were 37 and 54). Compare File Duration Ratio (passthrough) (CUsET8PD3PT) is replaced by Compare File Duration To Video (TNRovFBae, the local plugin compareFileDurationToVideo, default limits): Cleanup audio+subs cache file goes to it, its output 1 goes to Queue Full Healthcheck, outputs 2 and 3 to Fail Flow (WrieN1BV1). A new On Flow Error (Q8m5g20l4) leads to a Require Review (dnKxm-558). The Require Review before the re-injection merge (gpK2HFLby) is switched off (fpEnabled false) and its output now goes to Route to local node (merge) (valRoutePT) instead of Mark step: on local node (merge) (valMarkPT). No node positions changed.
+// Synced to Bob's live "Muxer (v1)" on 2026-12-09 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-04 template: still 39 nodes and 55 edges, same wiring. Mark step labels: validator-hc-queue is now muxer-hc-queue, validator-hc-done is now muxer-hc-done, validator-on-local is now muxer-on-local (the node JbNGlNa6- is named Mark step: on local node, it was Mark step: on vmaf node), validator-merged-pt is now muxer-merged-pt, validator-inject-start is now muxer-inject-start. Require health check before Replace now requires only muxer-hc-done (was validator-hc-queue and validator-hc-done). Two node positions moved (Fail Flow (RPU stream mismatch), Fail Flow (RPU/HDR10+ mismatch)).
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
 const details = () => ({
@@ -39,7 +41,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "eFlUknnPN",
         "position": {
-          "x": 1080,
+          "x": 1068,
           "y": 360
         }
       },
@@ -128,18 +130,6 @@ const details = () => ({
         }
       },
       {
-        "name": "Compare File Duration Ratio (passthrough)",
-        "sourceRepo": "Community",
-        "pluginName": "compareFileDurationRatio",
-        "version": "1.0.0",
-        "fpEnabled": true,
-        "id": "CUsET8PD3PT",
-        "position": {
-          "x": 216,
-          "y": 276
-        }
-      },
-      {
         "name": "Queue Full Healthcheck",
         "sourceRepo": "Community",
         "pluginName": "tagsWorkerType",
@@ -177,7 +167,7 @@ const details = () => ({
         "pluginName": "markStep",
         "version": "1.0.0",
         "inputsDB": {
-          "label": "validator-hc-queue"
+          "label": "muxer-hc-queue"
         },
         "fpEnabled": true,
         "id": "valMarkHcQueue",
@@ -192,7 +182,7 @@ const details = () => ({
         "pluginName": "markStep",
         "version": "1.0.0",
         "inputsDB": {
-          "label": "validator-hc-done"
+          "label": "muxer-hc-done"
         },
         "fpEnabled": true,
         "id": "valMarkHcDone",
@@ -207,7 +197,7 @@ const details = () => ({
         "pluginName": "requireTrail",
         "version": "1.0.0",
         "inputsDB": {
-          "requiredLabels": "validator-hc-queue,validator-hc-done"
+          "requiredLabels": "muxer-hc-done"
         },
         "fpEnabled": true,
         "id": "valRequireHc",
@@ -217,12 +207,12 @@ const details = () => ({
         }
       },
       {
-        "name": "Mark step: on vmaf node",
+        "name": "Mark step: on local node",
         "sourceRepo": "Local",
         "pluginName": "markStep",
         "version": "1.0.0",
         "inputsDB": {
-          "label": "validator-on-local"
+          "label": "muxer-on-local"
         },
         "fpEnabled": true,
         "id": "JbNGlNa6-",
@@ -269,7 +259,7 @@ const details = () => ({
         "pluginName": "markStep",
         "version": "1.0.0",
         "inputsDB": {
-          "label": "validator-merged-pt"
+          "label": "muxer-merged-pt"
         },
         "fpEnabled": true,
         "id": "valMarkPT",
@@ -348,7 +338,7 @@ const details = () => ({
         "pluginName": "markStep",
         "version": "1.0.0",
         "inputsDB": {
-          "label": "validator-inject-start"
+          "label": "muxer-inject-start"
         },
         "fpEnabled": true,
         "id": "injMark",
@@ -497,7 +487,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "injFail",
         "position": {
-          "x": 1080,
+          "x": 1068,
           "y": 624
         }
       },
@@ -506,36 +496,51 @@ const details = () => ({
         "sourceRepo": "Community",
         "pluginName": "requireReview",
         "version": "1.0.0",
+        "fpEnabled": false,
         "id": "gpK2HFLby",
         "position": {
           "x": 624,
           "y": 756
+        }
+      },
+      {
+        "name": "On Flow Error",
+        "sourceRepo": "Community",
+        "pluginName": "onFlowError",
+        "version": "1.0.0",
+        "id": "Q8m5g20l4",
+        "position": {
+          "x": -36,
+          "y": -36
+        },
+        "fpEnabled": true
+      },
+      {
+        "name": "Require Review",
+        "sourceRepo": "Community",
+        "pluginName": "requireReview",
+        "version": "1.0.0",
+        "id": "dnKxm-558",
+        "position": {
+          "x": -36,
+          "y": 0
+        },
+        "fpEnabled": true
+      },
+      {
+        "name": "Compare File Duration To Video",
+        "sourceRepo": "Local",
+        "pluginName": "compareFileDurationToVideo",
+        "version": "1.0.0",
+        "id": "TNRovFBae",
+        "position": {
+          "x": 216,
+          "y": 276
         },
         "fpEnabled": true
       }
     ],
     "flowEdges": [
-      {
-        "source": "CUsET8PD3PT",
-        "sourceHandle": "2",
-        "target": "WrieN1BV1",
-        "targetHandle": null,
-        "id": "U2MS0RqpEPT"
-      },
-      {
-        "source": "CUsET8PD3PT",
-        "sourceHandle": "3",
-        "target": "WrieN1BV1",
-        "targetHandle": null,
-        "id": "6FytNy0H9PT"
-      },
-      {
-        "source": "CUsET8PD3PT",
-        "sourceHandle": "1",
-        "target": "reqOjochalHC",
-        "targetHandle": null,
-        "id": "ratioToReqOjochal"
-      },
       {
         "source": "reqOjochalHC",
         "sourceHandle": "1",
@@ -626,13 +631,6 @@ const details = () => ({
         "target": "valCleanPT",
         "targetHandle": null,
         "id": "ePT3"
-      },
-      {
-        "source": "valCleanPT",
-        "sourceHandle": "1",
-        "target": "CUsET8PD3PT",
-        "targetHandle": null,
-        "id": "jFFhjdPsv"
       },
       {
         "source": "QgTm1GUmZ",
@@ -889,9 +887,44 @@ const details = () => ({
       {
         "source": "gpK2HFLby",
         "sourceHandle": "1",
-        "target": "valMarkPT",
+        "target": "valRoutePT",
         "targetHandle": null,
-        "id": "hs1rfB9x-"
+        "id": "_r0FneQ_H"
+      },
+      {
+        "source": "Q8m5g20l4",
+        "sourceHandle": "1",
+        "target": "dnKxm-558",
+        "targetHandle": null,
+        "id": "yifGh4UOe"
+      },
+      {
+        "source": "valCleanPT",
+        "sourceHandle": "1",
+        "target": "TNRovFBae",
+        "targetHandle": null,
+        "id": "avuz-zXE_"
+      },
+      {
+        "source": "TNRovFBae",
+        "sourceHandle": "1",
+        "target": "reqOjochalHC",
+        "targetHandle": null,
+        "id": "QEaE8fy5_"
+      },
+      {
+        "source": "TNRovFBae",
+        "sourceHandle": "2",
+        "target": "WrieN1BV1",
+        "targetHandle": null,
+        "id": "T39rSrGKw"
+      },
+      {
+        "source": "TNRovFBae",
+        "sourceHandle": "3",
+        "target": "WrieN1BV1",
+        "targetHandle": null,
+        "id": "pORyVexKv"
       }
     ]
   });
