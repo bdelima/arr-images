@@ -22,6 +22,7 @@
 // Synced to Bob's live "Controller (v16)" on 2026-11-20 (the version is stamped on at build, so the name here stays plain). Compared with the previous template (20 nodes and 31 edges, now 19 and 29): "Check Best Quality Tier" (chkForceReencode) is gone together with its two edges (forceToClean, to Go To Muxer (passthrough), and sCVyxgHnN, to Check Source Efficiency). Four Classify Source edges changed, using the output meanings in the Controller (v16) note above: output 2 (hevc) now goes to Check Source Efficiency (it went to Check Best Quality Tier, edge vpihbUuhJ, now AM5Vodhgu); output 3 (hevc + HDR/DoVi) now goes to Check Source Efficiency (it went to Check Best Quality Tier, edge hevcNotHdrToForceCheck, now DFXYvUiH3); output 7 (av1 + Dolby Vision 4/5) now goes to Go To Muxer (passthrough) (it went to Check Source Efficiency, edge legacyNotHdrToConverter, now Aia2YQUi3); output 8 (legacy) now goes to Check Source Efficiency (it went to Go To Muxer (passthrough), edge legacyHdrToClean, now zUDTqFJT9). The other Classify Source edges (1 to Check Source Efficiency, 4, 5, 6, 9 and 10 to Go To Muxer (passthrough)) are as before, and both outputs of Check Source Efficiency still go to Go To Encoder. This replaces the Classify Source routing in the notes above. Eight node positions moved (Classify Source, Check Source Efficiency, Go To Encoder, Go To Muxer (passthrough), Fail Flow (no English audio), Split Streams (ffmpeg), Repair Language Tags, Check Clean Quality Tier); no other node or setting changed.
 // H.264 SEI/SPS splice repair, 2026-11-21, synced to Bob's live Controller as he pasted it (named "Controller (v18)"; the version is stamped on at build, so the name here stays plain). Compared with the previous template (19 nodes and 29 edges, now 21 and 34): two new nodes between Split Streams (ffmpeg) and Check Clean Quality Tier, "Detect H.264 SEI/SPS Splice" (scDetectSplice, Only Scan After An SEI Warning on, position 828,84) and "Fix H.264 SEI/SPS Splice" (scFixSplice, position 828,156). The edge from Split Streams (ffmpeg) straight to Check Clean Quality Tier (imC5002CI) is gone; Split Streams (ffmpeg) output 1 now goes to Detect (scSplitToDetect), Detect output 1 (repairable) to Fix (scDetect1ToFix), Detect outputs 2 (nothing to fix) and 3 (differs in a way not repaired here) to Check Clean Quality Tier (scDetect2ToTier, scDetect3ToTier), and Fix outputs 1 (fixed) and 2 (nothing to fix) to Check Clean Quality Tier (scFix1ToTier, scFix2ToTier), so both the Clean path and the Encoder path run on the repaired file. Detect output 3 therefore carries on to the Encoder unrepaired. Split Streams (ffmpeg) moved from 828,96 to 828,48; no other node or setting changed.
 // Synced to Bob's live "Controller (v18)" on 2026-12-04 (the version is stamped on at build, so the name here stays plain). Compared with the previous template: eight nodes are new, 29 nodes and 42 edges now (were 21 and 34). Fail av1 (Q0SFgckB8, Check Video Codec av1; output 1 goes to Fail Flow (reject av1) 9DRcsGkDu) and Already re-encoded? (fWxAr7mLl, Check Encode Tags with TDARR_ENCODE_TRAIL) now follow Mark step: quick health check done; Already re-encoded? output 1 goes to Add To Skiplist (gblu0JCso), outputs 2 and 3 to Require English Audio. Check Audio Dropouts (oqXeAMr5R, minEdgeStep 0.5) now sits between the language checks and Begin Command: Require English Audio output 1 and Repair Language Tags output 1 go to it, its output 1 goes to Begin Command and its output 2 to Fail Flow (bad audio) (Gg5H3UMPN). A new On Flow Error (XGPvyYFGY) leads to a Require Review (G8TWjAe7f). Edges ctrlE1b, scE2b and X3RF1hLd7 are replaced by the ones through the new nodes. Every other node setting is as before; 17 node positions moved (the flow editor layout).
+// Synced to Bob's live "Controller (v18)" on 2026-12-09 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-04 template: 31 nodes and 43 edges (were 29 and 42). New: Mark Step: clean streams (D3gahWJ3J, label controller-clean-streams) now sits between Check Audio Dropouts output 1 and Begin Command (edge 4rcfgpLVu is replaced by the two edges lSQKRftYl and lKV0GRAjP through it), and Mark Step: split streams (APpn_V53M, label controller-split-streams) follows Remove non-english subtitles (edge evnbPsH-6). The edge from Remove non-english subtitles to Split Streams (scE6) is gone, and in this paste no edge leaves Mark Step: split streams, so Split Streams (scSplit) and the nodes after it have no incoming edge from the Begin Command chain. Six node positions moved (Begin Command, the four Remove nodes and Fail Flow (bad audio)). Every other node setting is as before.
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
 const details = () => ({
@@ -30,6 +31,21 @@ const details = () => ({
     "description": "Controller",
     "tags": "",
     "flowPlugins": [
+      {
+        "name": "Mark Step: clean streams",
+        "sourceRepo": "Local",
+        "pluginName": "markStep",
+        "version": "1.0.0",
+        "id": "D3gahWJ3J",
+        "position": {
+          "x": 612,
+          "y": 24
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "label": "controller-clean-streams"
+        }
+      },
       {
         "name": "Input File",
         "sourceRepo": "Community",
@@ -201,7 +217,7 @@ const details = () => ({
         "id": "scBegin",
         "position": {
           "x": 612,
-          "y": 24
+          "y": 60
         }
       },
       {
@@ -219,7 +235,7 @@ const details = () => ({
         "id": "scRemoveImages",
         "position": {
           "x": 612,
-          "y": 72
+          "y": 108
         }
       },
       {
@@ -237,7 +253,7 @@ const details = () => ({
         "id": "scRemoveAudio",
         "position": {
           "x": 612,
-          "y": 120
+          "y": 156
         }
       },
       {
@@ -252,7 +268,7 @@ const details = () => ({
         "id": "scRemoveUntagged",
         "position": {
           "x": 612,
-          "y": 168
+          "y": 204
         }
       },
       {
@@ -270,7 +286,7 @@ const details = () => ({
         "id": "scRemoveSubs",
         "position": {
           "x": 612,
-          "y": 204
+          "y": 240
         }
       },
       {
@@ -444,10 +460,25 @@ const details = () => ({
         "version": "1.0.0",
         "id": "Gg5H3UMPN",
         "position": {
-          "x": 816,
-          "y": -24
+          "x": 804,
+          "y": -36
         },
         "fpEnabled": true
+      },
+      {
+        "name": "Mark Step: split streams",
+        "sourceRepo": "Local",
+        "pluginName": "markStep",
+        "version": "1.0.0",
+        "id": "APpn_V53M",
+        "position": {
+          "x": 828,
+          "y": 36
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "label": "controller-split-streams"
+        }
       }
     ],
     "flowEdges": [
@@ -562,13 +593,6 @@ const details = () => ({
         "target": "scRemoveSubs",
         "targetHandle": null,
         "id": "scE5b"
-      },
-      {
-        "source": "scRemoveSubs",
-        "sourceHandle": "1",
-        "target": "scSplit",
-        "targetHandle": null,
-        "id": "scE6"
       },
       {
         "source": "chkSrcEff",
@@ -733,17 +757,31 @@ const details = () => ({
       },
       {
         "source": "oqXeAMr5R",
-        "sourceHandle": "1",
-        "target": "scBegin",
-        "targetHandle": null,
-        "id": "4rcfgpLVu"
-      },
-      {
-        "source": "oqXeAMr5R",
         "sourceHandle": "2",
         "target": "Gg5H3UMPN",
         "targetHandle": null,
         "id": "ZB061HSu3"
+      },
+      {
+        "source": "scRemoveSubs",
+        "sourceHandle": "1",
+        "target": "APpn_V53M",
+        "targetHandle": null,
+        "id": "evnbPsH-6"
+      },
+      {
+        "source": "oqXeAMr5R",
+        "sourceHandle": "1",
+        "target": "D3gahWJ3J",
+        "targetHandle": null,
+        "id": "lSQKRftYl"
+      },
+      {
+        "source": "D3gahWJ3J",
+        "sourceHandle": "1",
+        "target": "scBegin",
+        "targetHandle": null,
+        "id": "lKV0GRAjP"
       }
     ]
   });
