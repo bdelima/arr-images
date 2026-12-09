@@ -21,6 +21,7 @@
 // Flow ids, 2026-11-19: the three flows have readable ids, bdelima/Controller, bdelima/Encoder and bdelima/Muxer (they were HWxfel7zZ, 20ZN6oc41 and Yaax7LBej), and every Go To Flow node's flowId uses them. Ids written bdelima:Controller and so on were tried first: they imported, but the flow editor then opened the Controller for all three flows. Importing with Replace over a flow that still has the old id creates a new flow; the old one stays until it is deleted.
 // Synced to Bob's live "Encoder (v16)" on 2026-11-20 (the version is stamped on at build, so the name here stays plain; the Controller was not part of this sync). Compared with the previous template (44 nodes and 62 edges before and after): the file size check now runs right after Execute (encode), before the VMAF scoring. The new Compare File Size To Source node IKvxCVZdn (default inputs: the video-only source, 100%) takes the place of the old edge from Execute (encode) to Route to VMAF node: its output 1 goes to Route to VMAF node and its output 2 to Mark step: Restored original, so an encode that is not smaller than the video-only source is replaced before any VMAF run. The old size check after the VMAF scoring (p2Dk_Y6nL) is gone: a passing Run VMAF Quality Check (output 1) goes straight to Mark step: encode done, and a failing one (output 2) still goes to Compare File Size To Source Jdn7-QrUv, which now has Maximum size (% of reference) = 85 (output 1, smaller than 85% of the video-only source, goes to Route to same encoder; output 2 to Mark step: Restored original). Route to VMAF node asks for a GPU worker (was CPU or GPU). Run VMAF Quality Check settings: the 1080p 10-bit node is 80/90/95 (frame, p1, mean; was 70/85 with no mean) and, like the 1080p 8-bit node, has the tier lines better=92,70,85 / balanced=90,65,80 / smallest=88,60,75 (were 92,75,88 / 90,70,80 / 88,60,75); the 4K 8-bit node is 77/85/95 (was 80/85, no mean) and the 4K 10-bit node 77/90/95 (was 80/85, no mean). The Restore original file to Route to same encoder edge has a new id only. Node positions are the owner's own arrangement again.
 // Synced to Bob's live "Encoder (v1)" on 2026-12-04 (the version is stamped on at build, so the name here stays plain). Compared with the previous template: 46 nodes and 63 edges (were 44 and 62). New: On Flow Error (bveTa6vxh) leading to Require Review (Zu8DnQgQF). The two older Require Review nodes (nEHxHExS_, aGAurGL9m) are switched off (fpEnabled false). Set Quality Tier Offset now reads better=+1, balanced=+2, smaller=+3, smallest=+4 (was best=0, better=+1, balanced=+2, smallest=+4). The four Run VMAF Quality Check nodes carry the same thresholds: minimum mean 95, minimum frame score 75, minimum p1 88 and the tier list better=92,75,85, balanced=90,65,80, smaller=88,60,75, smallest=85,50,70 (before, the nodes had a minimum frame score of 80 or 77, a minimum p1 of 90 or 85 and shorter tier lists without smaller). No node positions changed.
+// Synced to Bob's live "Encoder (v1)" on 2026-12-09 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-04 template: 50 nodes and 67 edges (were 46 and 63). The three Tags: Worker Type nodes that routed to the <30fps encoder nodes, the >30fps encoder nodes and the VMAF node (-RGSfdo8K, tHF4vUCsM, v27whxM07) are replaced by the router plugins. Route <30 fps Encode Job (0lYRqbqCD, routeEncodeJob, capacityCurves naples-local=673,830,1076,851 / ojochal-gpu=573,790,1025,810 / drakebay-gpu=310,333) and Route >30fps Encode Job (8n3funG86, the same without drakebay-gpu) each lead to a Tags: Worker Type (POP_0tvZA, kKyq8TL6K; GPU worker, node tags from the Flow Variable routeNodeTags) and from there to the encode-start Mark step. Route VMAF Job (fU-VZCTyu, routeVmafJob, vmafRates naples-nvidia=480,85 / drakebay-gpu=200,25 / ojochal-gpu=170,20) follows Compare File Size To Source output 1 and leads to Tags: Worker Type (Cj16_7NPm), then Mark Step: on vmaf node. New: Custom Arguments (0zgPzeKXP, -fps_mode passthrough) between Tag Encode Settings and Execute (encode). Mark step labels: converter-encode-start is now encoder-encode-start (standard fps) and encoder-highfps-encode-start (high fps), converter-encode-done is now encoder-encode-done, vmaf-node is now encoder-vmaf-node; encoder-quality-bypass is unchanged. The two Go to muxer flow nodes are named muxer instead of validator. Four node positions moved (Entry from Controller Flow, Check Video Framerate, Execute (encode), the standard fps Mark step).
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
 const details = () => ({
@@ -30,7 +31,7 @@ const details = () => ({
     "tags": "",
     "flowPlugins": [
       {
-        "name": "🛫 Go to validator flow (final merge)",
+        "name": "🛫 Go to muxer flow (final merge)",
         "sourceRepo": "Community",
         "pluginName": "goToFlow",
         "version": "2.0.0",
@@ -113,23 +114,7 @@ const details = () => ({
         "id": "X4ANCc9vI",
         "position": {
           "x": 420,
-          "y": -192
-        }
-      },
-      {
-        "name": "Route to >30fps encoder nodes",
-        "sourceRepo": "Community",
-        "pluginName": "tagsWorkerType",
-        "version": "1.0.0",
-        "inputsDB": {
-          "requiredWorkerType": "GPU",
-          "requiredNodeTags": "encoder,high-fps"
-        },
-        "fpEnabled": true,
-        "id": "tHF4vUCsM",
-        "position": {
-          "x": 684,
-          "y": -120
+          "y": -228
         }
       },
       {
@@ -207,11 +192,11 @@ const details = () => ({
         "id": "Y40uvSwMF",
         "position": {
           "x": 1200,
-          "y": 576
+          "y": 624
         }
       },
       {
-        "name": "🛫 Go to validator flow (re-encoded)",
+        "name": "🛫 Go to muxer flow (re-encoded)",
         "sourceRepo": "Community",
         "pluginName": "goToFlow",
         "version": "2.0.0",
@@ -232,12 +217,12 @@ const details = () => ({
         "pluginName": "markStep",
         "version": "1.0.0",
         "inputsDB": {
-          "label": "converter-encode-start"
+          "label": "encoder-encode-start"
         },
         "fpEnabled": true,
         "id": "cnvMarkEnc",
         "position": {
-          "x": 684,
+          "x": 672,
           "y": -12
         }
       },
@@ -247,7 +232,7 @@ const details = () => ({
         "pluginName": "markStep",
         "version": "1.0.0",
         "inputsDB": {
-          "label": "converter-encode-done"
+          "label": "encoder-encode-done"
         },
         "fpEnabled": true,
         "id": "cnvMarkEncDone",
@@ -285,7 +270,7 @@ const details = () => ({
         "pluginName": "markStep",
         "version": "1.0.0",
         "inputsDB": {
-          "label": "converter-encode-start"
+          "label": "encoder-highfps-encode-start"
         },
         "fpEnabled": true,
         "id": "7D1MRCH2-",
@@ -315,22 +300,6 @@ const details = () => ({
         "position": {
           "x": 1320,
           "y": 156
-        }
-      },
-      {
-        "name": "Route to <30fps encoder nodes",
-        "sourceRepo": "Community",
-        "pluginName": "tagsWorkerType",
-        "version": "1.0.0",
-        "inputsDB": {
-          "requiredWorkerType": "GPU",
-          "requiredNodeTags": "encoder"
-        },
-        "fpEnabled": true,
-        "id": "-RGSfdo8K",
-        "position": {
-          "x": 396,
-          "y": -84
         }
       },
       {
@@ -380,7 +349,7 @@ const details = () => ({
         "id": "YbKi7dgS7",
         "position": {
           "x": 420,
-          "y": -144
+          "y": -180
         }
       },
       {
@@ -441,28 +410,12 @@ const details = () => ({
         }
       },
       {
-        "name": "Route to VMAF node",
-        "sourceRepo": "Community",
-        "pluginName": "tagsWorkerType",
-        "version": "1.0.0",
-        "inputsDB": {
-          "requiredWorkerType": "GPU",
-          "requiredNodeTags": "vmaf"
-        },
-        "fpEnabled": true,
-        "id": "v27whxM07",
-        "position": {
-          "x": 132,
-          "y": 24
-        }
-      },
-      {
         "name": "Mark Step: on vmaf node",
         "sourceRepo": "Local",
         "pluginName": "markStep",
         "version": "1.0.0",
         "inputsDB": {
-          "label": "vmaf-node"
+          "label": "encoder-vmaf-node"
         },
         "fpEnabled": true,
         "id": "z0PJChPzq",
@@ -738,37 +691,117 @@ const details = () => ({
           "y": 600
         },
         "fpEnabled": true
+      },
+      {
+        "name": "Custom Arguments",
+        "sourceRepo": "Community",
+        "pluginName": "ffmpegCommandCustomArguments",
+        "version": "1.0.0",
+        "id": "0zgPzeKXP",
+        "position": {
+          "x": 1200,
+          "y": 576
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "outputArguments": "-fps_mode passthrough"
+        }
+      },
+      {
+        "name": "Route VMAF Job",
+        "sourceRepo": "Local",
+        "pluginName": "routeVmafJob",
+        "version": "1.0.0",
+        "id": "fU-VZCTyu",
+        "position": {
+          "x": 132,
+          "y": -12
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "vmafRates": "naples-nvidia=480,85\ndrakebay-gpu=200,25\nojochal-gpu=170,20"
+        }
+      },
+      {
+        "name": "Route <30 fps Encode Job",
+        "sourceRepo": "Local",
+        "pluginName": "routeEncodeJob",
+        "version": "1.0.0",
+        "id": "0lYRqbqCD",
+        "position": {
+          "x": 396,
+          "y": -120
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "capacityCurves": "naples-local=673,830,1076,851\nojochal-gpu=573,790,1025,810\ndrakebay-gpu=310,333"
+        }
+      },
+      {
+        "name": "Route >30fps Encode Job",
+        "sourceRepo": "Local",
+        "pluginName": "routeEncodeJob",
+        "version": "1.0.0",
+        "id": "8n3funG86",
+        "position": {
+          "x": 636,
+          "y": -168
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "capacityCurves": "naples-local=673,830,1076,851\nojochal-gpu=573,790,1025,810\n"
+        }
+      },
+      {
+        "name": "Tags: Worker Type",
+        "sourceRepo": "Community",
+        "pluginName": "tagsWorkerType",
+        "version": "1.0.0",
+        "id": "Cj16_7NPm",
+        "position": {
+          "x": 132,
+          "y": 24
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "requiredNodeTags": "{{{args.variables.user.routeNodeTags}}}",
+          "requiredWorkerType": "GPU"
+        }
+      },
+      {
+        "name": "Tags: Worker Type",
+        "sourceRepo": "Community",
+        "pluginName": "tagsWorkerType",
+        "version": "1.0.0",
+        "id": "POP_0tvZA",
+        "position": {
+          "x": 672,
+          "y": -48
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "requiredWorkerType": "GPU",
+          "requiredNodeTags": "{{{args.variables.user.routeNodeTags}}}"
+        }
+      },
+      {
+        "name": "Tags: Worker Type",
+        "sourceRepo": "Community",
+        "pluginName": "tagsWorkerType",
+        "version": "1.0.0",
+        "id": "kKyq8TL6K",
+        "position": {
+          "x": 900,
+          "y": -132
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "requiredWorkerType": "GPU",
+          "requiredNodeTags": "{{{args.variables.user.routeNodeTags}}}"
+        }
       }
     ],
     "flowEdges": [
-      {
-        "source": "d7QK1TBlh",
-        "sourceHandle": "1",
-        "target": "Y40uvSwMF",
-        "targetHandle": null,
-        "id": "tagToExecute"
-      },
-      {
-        "source": "YbKi7dgS7",
-        "sourceHandle": "1",
-        "target": "-RGSfdo8K",
-        "targetHandle": null,
-        "id": "HJP6K6E5p"
-      },
-      {
-        "source": "YbKi7dgS7",
-        "sourceHandle": "2",
-        "target": "tHF4vUCsM",
-        "targetHandle": null,
-        "id": "4DaK-Pwmt"
-      },
-      {
-        "source": "-RGSfdo8K",
-        "sourceHandle": "1",
-        "target": "cnvMarkEnc",
-        "targetHandle": null,
-        "id": "vKgslqElF"
-      },
       {
         "source": "FAc9QeWJK",
         "sourceHandle": "1",
@@ -789,13 +822,6 @@ const details = () => ({
         "target": "N2YufVfRT",
         "targetHandle": null,
         "id": "_AT4rG44X"
-      },
-      {
-        "source": "tHF4vUCsM",
-        "sourceHandle": "1",
-        "target": "7D1MRCH2-",
-        "targetHandle": null,
-        "id": "OoKwvGsGw"
       },
       {
         "source": "EuW3bnW-x",
@@ -859,13 +885,6 @@ const details = () => ({
         "target": "Qf53O8A67",
         "targetHandle": null,
         "id": "y7IbVl9dA"
-      },
-      {
-        "source": "v27whxM07",
-        "sourceHandle": "1",
-        "target": "z0PJChPzq",
-        "targetHandle": null,
-        "id": "eGX6EwnC0"
       },
       {
         "source": "z0PJChPzq",
@@ -1128,13 +1147,6 @@ const details = () => ({
       },
       {
         "source": "IKvxCVZdn",
-        "sourceHandle": "1",
-        "target": "v27whxM07",
-        "targetHandle": null,
-        "id": "SSDgrR6HN"
-      },
-      {
-        "source": "IKvxCVZdn",
         "sourceHandle": "2",
         "target": "UcmLCHlFV",
         "targetHandle": null,
@@ -1181,6 +1193,83 @@ const details = () => ({
         "target": "Zu8DnQgQF",
         "targetHandle": null,
         "id": "GzQkFEiW2"
+      },
+      {
+        "source": "d7QK1TBlh",
+        "sourceHandle": "1",
+        "target": "0zgPzeKXP",
+        "targetHandle": null,
+        "id": "XTeFOyX66"
+      },
+      {
+        "source": "0zgPzeKXP",
+        "sourceHandle": "1",
+        "target": "Y40uvSwMF",
+        "targetHandle": null,
+        "id": "LRR5RMOvt"
+      },
+      {
+        "source": "YbKi7dgS7",
+        "sourceHandle": "1",
+        "target": "0lYRqbqCD",
+        "targetHandle": null,
+        "id": "Wn42qNd7L"
+      },
+      {
+        "source": "IKvxCVZdn",
+        "sourceHandle": "1",
+        "target": "fU-VZCTyu",
+        "targetHandle": null,
+        "id": "2OR9NUAY5"
+      },
+      {
+        "source": "YbKi7dgS7",
+        "sourceHandle": "2",
+        "target": "8n3funG86",
+        "targetHandle": null,
+        "id": "I1Xq2fO9Y"
+      },
+      {
+        "source": "fU-VZCTyu",
+        "sourceHandle": "1",
+        "target": "Cj16_7NPm",
+        "targetHandle": null,
+        "id": "oeH2zHu2R"
+      },
+      {
+        "source": "Cj16_7NPm",
+        "sourceHandle": "1",
+        "target": "z0PJChPzq",
+        "targetHandle": null,
+        "id": "OHZUFFyqZ"
+      },
+      {
+        "source": "0lYRqbqCD",
+        "sourceHandle": "1",
+        "target": "POP_0tvZA",
+        "targetHandle": null,
+        "id": "eoTRSFW-8"
+      },
+      {
+        "source": "POP_0tvZA",
+        "sourceHandle": "1",
+        "target": "cnvMarkEnc",
+        "targetHandle": null,
+        "id": "eKiV7cSf4"
+      },
+      {
+        "source": "8n3funG86",
+        "sourceHandle": "1",
+        "target": "kKyq8TL6K",
+        "targetHandle": null,
+        "id": "YkRSOkHik"
+      },
+      {
+        "source": "kKyq8TL6K",
+        "sourceHandle": "1",
+        "target": "7D1MRCH2-",
+        "targetHandle": null,
+        "id": "MFgCpkTao"
       }
     ]
   });
