@@ -29,11 +29,11 @@
  * a job on a GPU worker of an "encoder" node carries on where it is, any other is requeued with requireGPU,encoder and
  * Tdarr places it.
  *
- * It does not requeue by itself: in a real job Tdarr ignored queueTags set by a Local plugin. It records the pick in
- * args.variables.user.routeWorkerType (GPU or CPU) and args.variables.user.routeNodeTags (e.g. encoder,naples-local), and the
- * Tags: Worker Type node placed right after it, with Required Transcode Worker Type {{{args.variables.user.routeWorkerType}}}
- * and Required Node Tags {{{args.variables.user.routeNodeTags}}}, does the requeue (or carries on when this worker already
- * matches; "no requeue needed" is recorded as CPUorGPU with no tags).
+ * It does not requeue by itself: in a real job Tdarr ignored queueTags set by a Local plugin. It records the pick's node tags
+ * in args.variables.user.routeNodeTags (e.g. encoder,naples-local; empty when this worker already matches). Put a Tags:
+ * Worker Type node right after it with Required Transcode Worker Type GPU (a fixed dropdown that cannot take a variable;
+ * encodes only go to GPU workers) and Required Node Tags {{{args.variables.user.routeNodeTags}}}. That node does the requeue,
+ * or carries on when the worker already matches. (routeWorkerType is also recorded, but nothing can read it here.)
  *
  * Output 1: always. This plugin never fails the flow. Every candidate and the pick are written to the job log.
  */

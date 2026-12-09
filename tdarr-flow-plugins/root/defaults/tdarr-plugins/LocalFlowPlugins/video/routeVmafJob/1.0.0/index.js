@@ -31,13 +31,14 @@
  * node, or anything else goes wrong) it pins nothing: a job on a GPU worker of a node tagged vmaf carries on, any other is
  * requeued with requireGPU,vmaf and Tdarr places it.
  *
- * It does not requeue by itself: in a real job Tdarr ignored queueTags set by a Local plugin. It records the pick in
- * args.variables.user.routeWorkerType (GPU or CPU) and args.variables.user.routeNodeTags (e.g. encoder,naples-local), and the
- * Tags: Worker Type node placed right after it, with Required Transcode Worker Type {{{args.variables.user.routeWorkerType}}}
- * and Required Node Tags {{{args.variables.user.routeNodeTags}}}, does the requeue (or carries on when this worker already
- * matches; "no requeue needed" is recorded as CPUorGPU with no tags).
+ * It does not requeue by itself: in a real job Tdarr ignored queueTags set by a Local plugin. It records the pick's node tags
+ * in args.variables.user.routeNodeTags (e.g. vmaf,naples-nvidia; empty when this worker already matches) and leaves through
+ * output 1 for a GPU pick or output 2 for a CPU pick. The Required Transcode Worker Type of a Tags: Worker Type node is a
+ * fixed dropdown that cannot take a variable, so wire one node per output: output 1 to a Tags: Worker Type node set to GPU,
+ * output 2 to one set to CPU, both with Required Node Tags {{{args.variables.user.routeNodeTags}}}, and both to Run VMAF.
+ * The node does the requeue, or carries on when the worker already matches.
  *
- * Output 1: always. This plugin never fails the flow. The counts, each candidate and the pick are written to the job log.
+ * Outputs 1 and 2: GPU or CPU. This plugin never fails the flow. The counts, each candidate and the pick are written to the job log.
  */
 
 const details = () => ({
@@ -120,7 +121,8 @@ const details = () => ({
     },
   ],
   outputs: [
-    { number: 1, tooltip: 'Continue to next plugin' },
+    { number: 1, tooltip: 'The job needs a GPU worker: connect a Tags: Worker Type node set to GPU' },
+    { number: 2, tooltip: 'The job needs a CPU worker: connect a Tags: Worker Type node set to CPU' },
   ],
 });
 
@@ -364,7 +366,9 @@ const plugin = async (args) => {
   const lib = require('../../../../../methods/lib')();
   args.inputs = lib.loadDefaultValues(args.inputs, details);
   const log = (m) => args.jobLog(`Route VMAF Job: ${m}`);
-  const done = () => ({ outputFileObj: args.inputFileObj, outputNumber: 1, variables: args.variables });
+  const done = (workerType) => ({
+    outputFileObj: args.inputFileObj, outputNumber: workerType === 'CPU' ? 2 : 1, variables: args.variables,
+  });
   // Tdarr did not requeue after this Local plugin set queueTags (it did after the Community Tags: Worker Type plugin), so
   // the pick is only recorded here, as a worker type and node tags for a Tags: Worker Type node placed right after this one.
   const record = (workerType, nodeTags) => {
@@ -378,15 +382,18 @@ const plugin = async (args) => {
   const myTags = String(args.nodeTags || '').split(',').map(lower);
 
   const stay = (why) => {
-    record('CPUorGPU', '');
-    log(`${why}: continuing on ${here || 'this node'} without a requeue`);
-    return done();
+    // No node tags: the Tags: Worker Type node on the output for this worker's own type always matches, so it carries on.
+    const type = args.workerType === 'transcodegpu' ? 'GPU' : 'CPU';
+    record(type, '');
+    log(`${why}: continuing on ${here || 'this node'} without a requeue (output ${type === 'CPU' ? 2 : 1})`);
+    return done(type);
   };
   const requeue = (tags, why) => {
     const [type, ...rest] = tags.split(',');
-    record(type.replace(/^require/, ''), rest.join(','));
-    log(`${why}: the job needs ${tags}; the Tags: Worker Type node after this one requeues it`);
-    return done();
+    const workerType = type.replace(/^require/, '');
+    record(workerType, rest.join(','));
+    log(`${why}: the job needs ${tags}; output ${workerType === 'CPU' ? 2 : 1} leads to the Tags: Worker Type node that requeues it`);
+    return done(workerType);
   };
   // No pin: carry on if this worker can score, otherwise let Tdarr place the job.
   const noPin = (why) => (args.workerType === 'transcodegpu' && myTags.includes('vmaf')
