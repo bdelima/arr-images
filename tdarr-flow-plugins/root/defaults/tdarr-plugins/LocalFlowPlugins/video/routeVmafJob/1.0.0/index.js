@@ -1,0 +1,383 @@
+/**
+ * Route VMAF Job — Local Flow Plugin
+ *
+ * Decides where a VMAF score is run and sends the job there by requeueing it: the CUDA node by default
+ * (requireGPU,vmaf,<GPU node>), and a CPU node (requireCPU,vmaf-cpu,<node>) once the CUDA node has a queue. Put it directly
+ * before the Run VMAF steps, in place of a Tags node: after a requeue the flow carries on at the node AFTER this one.
+ *
+ * It reads the node list (GET /api/v2/get-nodes) and the staged jobs (cruddb getAll StagedJSONDB), where a job waiting for
+ * a node has the status "queued:<required tags>". This job is never counted.
+ *
+ * 1. VMAF jobs on the GPU node = its busy workers whose step name mentions VMAF, plus the jobs waiting for it (by name, or
+ *    with the tag vmaf and no node). Fewer than the queue depth: the GPU node.
+ * 2. Otherwise the first CPU node, in the configured order, that is healthy, carries vmaf-cpu and its own name as tags, has
+ *    a free CPU slot and has no VMAF job running or waiting.
+ * 3. Otherwise whichever finishes this job first: GPU = (frames still to score there + this job) / GPU rate; CPU node =
+ *    what its VMAF job still needs (its ETA) + waiting VMAF jobs + this job at its rate. Without a rate for the GPU node
+ *    no comparison is made and the job goes to the GPU node; a CPU node without a rate is left out.
+ *
+ * Another job's frames are estimated from its duration at 24 fps (its staged record carries no frame rate).
+ *
+ * "Healthy" is: listed by the server, not paused, seen within the silent-node limit. When the pick is the node and worker
+ * the job is already on, it carries on without a requeue. When it cannot choose (the server does not answer, no usable
+ * node, or anything else goes wrong) it pins nothing: a job on a GPU worker of a node tagged vmaf carries on, any other is
+ * requeued with requireGPU,vmaf and Tdarr places it.
+ *
+ * Output 1: always. This plugin never fails the flow. The counts, each candidate and the pick are written to the job log.
+ */
+
+const details = () => ({
+  name: 'Route VMAF Job',
+  description: 'Sends a VMAF score to the CUDA node, or to a CPU node once the CUDA node has a queue, by requeueing the '
+    + 'job. Use in place of a Tags node before Run VMAF. Never fails the flow.',
+  style: { borderColor: 'yellow' },
+  tags: 'video',
+  isStartPlugin: false,
+  pType: '',
+  requiresVersion: '2.11.01',
+  sidebarPosition: -1,
+  icon: '',
+  inputs: [
+    {
+      label: 'Server address',
+      name: 'serverUrl',
+      type: 'string',
+      defaultValue: 'http://naples.lan:8266',
+      inputUI: { type: 'text' },
+      tooltip: 'The Tdarr server, as every node can reach it.',
+    },
+    {
+      label: 'GPU node name',
+      name: 'gpuNode',
+      type: 'string',
+      defaultValue: 'naples-nvidia',
+      inputUI: { type: 'text' },
+      tooltip: 'The CUDA scoring node. It must carry the tags vmaf and its own name.',
+    },
+    {
+      label: 'GPU queue depth',
+      name: 'queueDepth',
+      type: 'number',
+      defaultValue: '5',
+      inputUI: { type: 'text' },
+      tooltip: 'VMAF jobs running plus waiting on the GPU node before a CPU node may take one.',
+    },
+    {
+      label: 'CPU nodes in order',
+      name: 'cpuNodes',
+      type: 'string',
+      defaultValue: 'drakebay-gpu, ojochal-gpu',
+      inputUI: { type: 'text' },
+      tooltip: 'Tried in this order. Each must carry the tags vmaf-cpu and its own name.',
+    },
+    {
+      label: 'VMAF rates',
+      name: 'vmafRates',
+      type: 'string',
+      defaultValue: '',
+      inputUI: { type: 'textarea', style: { height: '80px' } },
+      tooltip: 'One line per node: node=frames per second, e.g. naples-nvidia=491. Used only when every CPU node is busy.',
+    },
+    {
+      label: 'Silent-node limit seconds',
+      name: 'silentSeconds',
+      type: 'number',
+      defaultValue: '120',
+      inputUI: { type: 'text' },
+      tooltip: 'A node the server has not heard from for longer than this is skipped.',
+    },
+    {
+      label: 'Request timeout seconds',
+      name: 'timeoutSeconds',
+      type: 'number',
+      defaultValue: '5',
+      inputUI: { type: 'text' },
+      tooltip: 'How long to wait for each answer from the server.',
+    },
+  ],
+  outputs: [
+    { number: 1, tooltip: 'Continue to next plugin' },
+  ],
+});
+
+const ASSUMED_FPS = 24; // only for jobs whose records carry no frame rate (other jobs in the server's lists)
+
+const lower = (s) => String(s === undefined || s === null ? '' : s).trim().toLowerCase();
+
+const nodeNameOf = (args) => {
+  try {
+    return String((args.configVars && args.configVars.config && args.configVars.config.nodeName)
+      || (args.config && args.config.nodeName) || '').trim();
+  } catch (e) {
+    return '';
+  }
+};
+
+const parseRates = (text, log) => {
+  const rates = new Map();
+  String(text === undefined || text === null ? '' : text).split(/\r?\n/).forEach((raw) => {
+    const line = raw.trim();
+    if (line === '' || line.startsWith('#')) return;
+    const eq = line.indexOf('=');
+    const name = eq > 0 ? line.slice(0, eq).trim() : '';
+    const value = eq > 0 ? Number(line.slice(eq + 1).trim()) : NaN;
+    if (name === '' || !Number.isFinite(value) || value <= 0) {
+      log(`VMAF rate line "${line}" is not node=number - skipped`);
+      return;
+    }
+    rates.set(lower(name), value);
+  });
+  return rates;
+};
+
+// "0:29:55" -> seconds; anything else ("Calc...", empty) -> 0.
+const etaSeconds = (value) => {
+  const m = /^(\d+):(\d{1,2}):(\d{1,2})$/.exec(String(value || '').trim());
+  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0;
+};
+
+const rateOf = (text) => {
+  const parts = String(text || '').split('/');
+  const value = Number(parts[0]) / Number(parts.length > 1 ? parts[1] : 1);
+  return Number.isFinite(value) && value > 0 && value < 1000 ? value : 0;
+};
+
+// The number of video frames of a file from its scan data; 0 when it cannot be worked out.
+const framesOf = (fileObj) => {
+  const streams = (fileObj && fileObj.ffProbeData && fileObj.ffProbeData.streams) || [];
+  const stream = streams.find((s) => s && s.codec_type === 'video'
+    && !(s.disposition && Number(s.disposition.attached_pic) === 1)) || null;
+  if (stream) {
+    const tags = stream.tags || {};
+    const tagKey = Object.keys(tags).find((k) => /^number_of_frames/i.test(k));
+    const counted = Number(stream.nb_frames) || Number(tagKey ? tags[tagKey] : 0) || 0;
+    if (counted > 0) return counted;
+  }
+  const duration = [
+    fileObj && fileObj.ffProbeData && fileObj.ffProbeData.format && fileObj.ffProbeData.format.duration,
+    stream && stream.duration,
+    fileObj && fileObj.duration,
+  ].map(Number).find((d) => Number.isFinite(d) && d > 0) || 0;
+  const fps = stream ? rateOf(stream.avg_frame_rate) || rateOf(stream.r_frame_rate) : 0;
+  return Math.round(duration * (fps || ASSUMED_FPS));
+};
+
+const readNodes = (nodesJson) => Object.values(nodesJson || {}).map((n) => ({
+  name: String(n.nodeName || ''),
+  tags: String(n.nodeTags || '').split(',').map((t) => t.trim()).filter((t) => t !== ''),
+  paused: n.nodePaused === true,
+  lastSeen: Number(n.lastSeenTime) || 0,
+  cpuLimit: Number((n.workerLimits || {}).transcodecpu) || 0,
+  workers: Object.values(n.workers || {}).filter((w) => w && w.idle !== true),
+}));
+
+const readQueued = (staged) => (Array.isArray(staged) ? staged : [])
+  .filter((r) => r && /^queued:/i.test(String(r.status || '')))
+  .map((r) => ({
+    jobId: String((r.job || {}).jobId || ''),
+    tags: String(r.status).slice('queued:'.length).split(',').map(lower).filter((t) => t !== ''),
+    file: r.originalLibraryFile || null,
+  }));
+
+const stagedFileByJob = (staged) => new Map((Array.isArray(staged) ? staged : [])
+  .map((r) => [String(((r || {}).job || {}).jobId || ''), (r || {}).originalLibraryFile || null]));
+
+/**
+ * The decision, with no I/O. Returns { pick, notes }: pick is { kind: 'gpu' | 'cpu', name, tag, why } or null.
+ */
+const chooseVmafNode = ({
+  nodes, queued, files, rates, frames, jobId, now, silentSeconds, gpuNode, cpuNodes, queueDepth,
+}) => {
+  const notes = [];
+  const byName = new Map(nodes.map((n) => [lower(n.name), n]));
+  const jobOf = (w) => String((w.job || {}).jobId || '');
+  const others = (n) => n.workers.filter((w) => jobOf(w) !== jobId);
+  const scoring = (n) => others(n).filter((w) => /vmaf/i.test(String(w.status || '')));
+  const waitingFor = (key) => queued.filter((q) => q.jobId !== jobId && q.tags.includes(key));
+  const waitingScores = (key) => waitingFor(key).filter((q) => q.tags.includes('vmaf') || q.tags.includes('vmaf-cpu'));
+
+  // A node that can be sent to, or null with the reason noted.
+  const usable = (name, tag) => {
+    const key = lower(name);
+    const n = byName.get(key);
+    const skip = (why) => { notes.push(`skipped ${name}: ${why}`); return null; };
+    if (!n) return skip('not registered with the server');
+    const tags = n.tags.map(lower);
+    if (!tags.includes(tag)) return skip(`does not carry the tag ${tag}`);
+    if (!tags.includes(key)) return skip('does not carry its own name as a tag, so a job could not be sent to it');
+    if (n.paused) return skip('paused');
+    const silent = (now - n.lastSeen) / 1000;
+    if (silent > silentSeconds) return skip(`not seen for ${Math.round(silent)} s`);
+    return { node: n, key, name: n.name, tag: n.tags.find((t) => lower(t) === key) };
+  };
+
+  const gpu = usable(gpuNode, 'vmaf');
+  let onGpu = 0;
+  let gpuWaiting = [];
+  if (gpu) {
+    const cpuKeys = cpuNodes.map(lower);
+    // Waiting for the GPU node by name, or for any vmaf node (no node named).
+    gpuWaiting = queued.filter((q) => q.jobId !== jobId && q.tags.includes('vmaf')
+      && (q.tags.includes(gpu.key) || !q.tags.some((t) => byName.has(t) || cpuKeys.includes(t))));
+    onGpu = scoring(gpu.node).length + gpuWaiting.length;
+    notes.push(`${gpu.name}: ${scoring(gpu.node).length} VMAF job(s) running, ${gpuWaiting.length} waiting, `
+      + `queue depth ${queueDepth}`);
+    if (onGpu < queueDepth) return { pick: { kind: 'gpu', name: gpu.name, tag: gpu.tag, why: 'the GPU queue has room' }, notes };
+  }
+
+  const cpus = cpuNodes.map((name) => usable(name, 'vmaf-cpu')).filter(Boolean);
+  const cpuPick = (c, why) => ({ pick: { kind: 'cpu', name: c.name, tag: c.tag, why }, notes });
+  for (let i = 0; i < cpus.length; i += 1) {
+    const c = cpus[i];
+    const busyCpu = others(c.node).filter((w) => w.workerType === 'transcodecpu').length;
+    const pinnedCpu = waitingFor(c.key).filter((q) => q.tags.some((t) => t.startsWith('requirecpu'))).length;
+    const free = c.node.cpuLimit - busyCpu - pinnedCpu;
+    const jobs = scoring(c.node).length + waitingScores(c.key).length;
+    notes.push(`${c.name}: free CPU slots ${free}, VMAF jobs ${jobs}`);
+    if (free > 0 && jobs === 0) return cpuPick(c, gpu ? 'the GPU queue is full and this CPU node is open' : 'the GPU node is not usable');
+  }
+
+  if (!gpu) return { pick: null, notes };
+  const toGpu = (why) => ({ pick: { kind: 'gpu', name: gpu.name, tag: gpu.tag, why }, notes });
+  if (cpus.length === 0) return toGpu('no CPU node is usable');
+  const gpuRate = rates.get(gpu.key);
+  if (!gpuRate) return toGpu('no VMAF rate entered for the GPU node, so completion times cannot be compared');
+
+  const left = (w) => {
+    const done = Math.min(Math.max(Number(w.percentage) || 0, 0), 100) / 100;
+    return framesOf(files.get(jobOf(w))) * (1 - done);
+  };
+  const gpuFrames = scoring(gpu.node).reduce((sum, w) => sum + left(w), 0)
+    + gpuWaiting.reduce((sum, q) => sum + framesOf(q.file), 0);
+  const gpuSeconds = (gpuFrames + frames) / gpuRate;
+  notes.push(`${gpu.name} would finish this job in ${Math.round(gpuSeconds)} s`);
+
+  let best = null;
+  cpus.forEach((c) => {
+    const rate = rates.get(c.key);
+    if (!rate) { notes.push(`${c.name}: no VMAF rate entered, left out of the comparison`); return; }
+    const running = scoring(c.node).reduce((sum, w) => sum + (etaSeconds(w.ETA) || left(w) / rate), 0);
+    const waiting = waitingScores(c.key).reduce((sum, q) => sum + framesOf(q.file) / rate, 0);
+    const seconds = running + waiting + frames / rate;
+    notes.push(`${c.name} would finish this job in ${Math.round(seconds)} s`);
+    if (best === null || seconds < best.seconds) best = { c, seconds };
+  });
+  if (best !== null && best.seconds < gpuSeconds) return cpuPick(best.c, 'it finishes this job first');
+  return toGpu('it finishes this job first');
+};
+
+// One JSON request with an overall deadline. Resolves { body, status, ms, now } (now: the server's clock).
+const requestJson = (url, body, timeoutMs) => new Promise((resolve, reject) => {
+  const target = new URL(url);
+  const lib = target.protocol === 'https:' ? require('https') : require('http');
+  const data = body === undefined ? null : JSON.stringify(body);
+  const started = Date.now();
+  let timer = null;
+  const fail = (e) => { clearTimeout(timer); reject(e); };
+  const req = lib.request(target, {
+    method: data === null ? 'GET' : 'POST',
+    headers: data === null ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) },
+  }, (res) => {
+    const chunks = [];
+    res.on('data', (c) => chunks.push(c));
+    res.on('error', fail);
+    res.on('end', () => {
+      clearTimeout(timer);
+      if (res.statusCode !== 200) { reject(new Error(`HTTP ${res.statusCode} from ${target.pathname}`)); return; }
+      try {
+        resolve({
+          body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+          status: res.statusCode,
+          ms: Date.now() - started,
+          now: Date.parse(res.headers.date) || Date.now(),
+        });
+      } catch (e) {
+        reject(new Error(`${target.pathname} did not return JSON`));
+      }
+    });
+  });
+  timer = setTimeout(() => req.destroy(new Error(`no answer from ${target.pathname} in ${timeoutMs} ms`)), timeoutMs);
+  req.on('error', fail);
+  if (data !== null) req.write(data);
+  req.end();
+});
+
+const plugin = async (args) => {
+  const lib = require('../../../../../methods/lib')();
+  args.inputs = lib.loadDefaultValues(args.inputs, details);
+  const log = (m) => args.jobLog(`Route VMAF Job: ${m}`);
+  const done = () => ({ outputFileObj: args.inputFileObj, outputNumber: 1, variables: args.variables });
+
+  const here = nodeNameOf(args);
+  const myTags = String(args.nodeTags || '').split(',').map(lower);
+
+  const stay = (why) => {
+    args.variables.queueTags = '';
+    log(`${why}: continuing on ${here || 'this node'} without a requeue`);
+    return done();
+  };
+  const requeue = (tags, why) => {
+    args.variables.queueTags = tags;
+    log(`${why}: requeueing with tags ${tags}`);
+    return done();
+  };
+  // No pin: carry on if this worker can score, otherwise let Tdarr place the job.
+  const noPin = (why) => (args.workerType === 'transcodegpu' && myTags.includes('vmaf')
+    ? stay(why)
+    : requeue('requireGPU,vmaf', why));
+
+  try {
+    const number = (name, fallback, min) => {
+      const raw = String(args.inputs[name] === undefined || args.inputs[name] === null ? '' : args.inputs[name]).trim();
+      const value = Number(raw);
+      if (raw !== '' && Number.isFinite(value) && value >= min) return value;
+      log(`input ${name} "${raw}" is not a number of at least ${min}, using ${fallback}`);
+      return fallback;
+    };
+    const server = String(args.inputs.serverUrl || '').trim().replace(/\/+$/, '');
+    const gpuNode = String(args.inputs.gpuNode || '').trim();
+    const cpuNodes = String(args.inputs.cpuNodes || '').split(/[,;\r\n]+/).map((s) => s.trim()).filter((s) => s !== '');
+    const queueDepth = number('queueDepth', 5, 0);
+    const silentSeconds = number('silentSeconds', 120, 1);
+    const timeoutMs = number('timeoutSeconds', 5, 0.1) * 1000;
+    const rates = parseRates(args.inputs.vmafRates, log);
+
+    const frames = framesOf(args.inputFileObj) || framesOf(args.originalLibraryFile);
+    log(`this job: ${frames || 'unknown'} frames; now on ${here || '(unknown node)'} (${args.workerType || 'unknown worker'})`);
+
+    const [nodes, staged] = await Promise.all([
+      requestJson(`${server}/api/v2/get-nodes`, undefined, timeoutMs),
+      requestJson(`${server}/api/v2/cruddb`, { data: { collection: 'StagedJSONDB', mode: 'getAll' } }, timeoutMs),
+    ]);
+    const list = readNodes(nodes.body);
+    log(`server answered: get-nodes HTTP ${nodes.status}, ${list.length} nodes, ${nodes.ms} ms; `
+      + `staged jobs HTTP ${staged.status}, ${staged.ms} ms`);
+
+    const { pick, notes } = chooseVmafNode({
+      nodes: list,
+      queued: readQueued(staged.body),
+      files: stagedFileByJob(staged.body),
+      rates,
+      frames,
+      jobId: String((args.job && args.job.jobId) || ''),
+      now: nodes.now,
+      silentSeconds,
+      gpuNode,
+      cpuNodes,
+      queueDepth,
+    });
+    notes.forEach(log);
+    if (!pick) return noPin('no node is usable');
+    log(`pick ${pick.name}: ${pick.why}`);
+    const worker = pick.kind === 'gpu' ? 'transcodegpu' : 'transcodecpu';
+    if (lower(pick.name) === lower(here) && args.workerType === worker) return stay('the pick is the node this job is on');
+    const tags = pick.kind === 'gpu' ? `requireGPU,vmaf,${pick.tag}` : `requireCPU,vmaf-cpu,${pick.tag}`;
+    return requeue(tags, `pick ${pick.name}`);
+  } catch (error) {
+    return noPin(`routing failed (${error && error.message ? error.message : error})`);
+  }
+};
+
+module.exports = {
+  details, plugin, parseRates, etaSeconds, framesOf, readNodes, readQueued, stagedFileByJob, chooseVmafNode,
+};
