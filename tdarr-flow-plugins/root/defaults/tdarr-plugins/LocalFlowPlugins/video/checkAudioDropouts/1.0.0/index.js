@@ -145,6 +145,11 @@ const clock = (seconds) => {
   const ms = Math.max(0, Math.round(seconds * 1000));
   return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor((ms % 3600000) / 60000))}:${pad(Math.floor((ms % 60000) / 1000))}.${pad(ms % 1000, 3)}`;
 };
+// 1795 -> "0:29:55", the form the worker list shows an ETA in
+const etaClock = (seconds) => {
+  const t = Math.max(0, Math.round(seconds));
+  return `${Math.floor(t / 3600)}:${pad(Math.floor((t % 3600) / 60))}:${pad(t % 60)}`;
+};
 const level = (v) => (v === -Infinity ? '-inf dB' : `${v.toFixed(1)} dB`);
 
 // ffmpeg prints levels as numbers, "-inf" for an all-zero frame and "nan" when it has nothing to say.
@@ -451,9 +456,15 @@ const plugin = async (args) => {
       timeoutMs: SCAN_TIMEOUT_MS,
       durationSeconds: probeDuration > 0 ? probeDuration : 0,
       onProgress: (percentage) => {
-        if (typeof args.updateWorker === 'function') {
-          try { args.updateWorker({ percentage }); } catch (e) { /* cosmetic */ }
-        }
+        if (typeof args.updateWorker !== 'function') return;
+        try {
+          // The worker list shows a percentage, an ETA and size figures. This step has no output file, so the size figures
+          // are sent as 0 (as Run VMAF and the Dolby Vision steps do), and the ETA is the time spent so far scaled by the
+          // share still to do, sent from 2% on because the first percent is too early to project from.
+          const update = { percentage, outputFileSizeInGbytes: 0, estSize: 0 };
+          if (percentage >= 2) update.ETA = etaClock(((Date.now() - startedAt) / 1000) * ((100 - percentage) / percentage));
+          args.updateWorker(update);
+        } catch (e) { /* cosmetic */ }
       },
     });
   } catch (e) {
@@ -483,7 +494,7 @@ const plugin = async (args) => {
   log(`${dropouts.length} dropout(s) and ${ignored.length} ignored silence(s) in stream #${chosen.index}: `
     + `${flagged ? `FLAGGED (${dropouts.length} is at least the minimum ${minDropouts}), leaving through output 2` : `not flagged (the minimum is ${minDropouts}), leaving through output 1`}`);
   if (typeof args.updateWorker === 'function') {
-    try { args.updateWorker({ percentage: 100 }); } catch (e) { /* cosmetic */ }
+    try { args.updateWorker({ percentage: 100, outputFileSizeInGbytes: 0, estSize: 0, ETA: '0:00:00' }); } catch (e) { /* cosmetic */ }
   }
   return { outputFileObj: args.inputFileObj, outputNumber: flagged ? 2 : 1, variables: args.variables };
 };
