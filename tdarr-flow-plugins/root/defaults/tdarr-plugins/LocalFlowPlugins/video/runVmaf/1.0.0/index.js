@@ -277,10 +277,20 @@ const details = () => ({
       name: 'cpuLockFile',
       label: 'CPU path: lock file',
       type: 'string',
-      defaultValue: '/temp/vmaf-cpu.lock',
+      defaultValue: '/temp/vmaf-cpu-{node}.lock',
       inputUI: { type: 'text' },
       tooltip: 'CPU path: one VMAF run on this node holds this lock at a time; another waits for it, so a node never scores two '
-        + 'files on its CPU at once. Must be on a path local to the node. Empty: no lock (not recommended).',
+        + 'files on its CPU at once. {node} is replaced by the node name: /temp is shared by all nodes, and without {node} every '
+        + 'node would wait for the same lock. Empty: no lock (not recommended).',
+    },
+    {
+      name: 'reservationDir',
+      label: 'CPU path: Route VMAF Job reservation directory',
+      type: 'string',
+      defaultValue: '/temp/.tdarr-routing/vmaf-cpu',
+      inputUI: { type: 'text' },
+      tooltip: 'The same directory as in Route VMAF Job. When a CPU score ends, the reservation of this node there is removed if it '
+        + 'names this job, so the node can take the next one. Empty: nothing is removed.',
     },
     {
       name: 'gpuDevice',
@@ -803,7 +813,31 @@ const plugin = async (args) => {
   const ffmpegPath = String(args.inputs.ffmpegPath).trim();
   const flockPath = String(args.inputs.flockPath).trim();
   const lockFile = String(args.inputs.lockFile).trim();
-  const cpuLockFile = String(args.inputs.cpuLockFile === undefined || args.inputs.cpuLockFile === null ? '' : args.inputs.cpuLockFile).trim();
+  const nodeName = (() => {
+    try {
+      return String((args.configVars && args.configVars.config && args.configVars.config.nodeName)
+        || (args.config && args.config.nodeName) || '').trim();
+    } catch (e) { return ''; }
+  })();
+  const cpuLockFile = String(args.inputs.cpuLockFile === undefined || args.inputs.cpuLockFile === null ? '' : args.inputs.cpuLockFile)
+    .trim().replace(/\{node\}/g, (nodeName || 'unknown-node').replace(/[^A-Za-z0-9._-]/g, '_'));
+  const reservationDir = String(args.inputs.reservationDir === undefined || args.inputs.reservationDir === null ? '' : args.inputs.reservationDir).trim();
+  // This node's Route VMAF Job reservation, removed when the CPU score ends if it names this job (see Route VMAF Job).
+  const releaseReservation = () => {
+    if (reservationDir === '' || nodeName === '') return;
+    const d = path.join(reservationDir, nodeName.toLowerCase());
+    try {
+      const owner = JSON.parse(fs.readFileSync(path.join(d, 'owner.json'), 'utf8'));
+      const jobId = String((args.job && args.job.jobId) || '');
+      if (String(owner.jobId) !== jobId) return;
+      const aside = `${d}.released-${jobId}-${Date.now()}`;
+      fs.renameSync(d, aside);
+      fs.rmSync(aside, { recursive: true, force: true });
+      log(`released this node's VMAF CPU reservation (${d})`);
+    } catch (e) {
+      if (e.code !== 'ENOENT') log(`could not release the reservation in ${d}: ${e.code || e.message}`);
+    }
+  };
   const tempDir = String(args.inputs.tempDir).trim().replace(/\/+$/, '') || '/';
   const gpuDevice = String(args.inputs.gpuDevice).trim();
   const cpuPercent = num(args.inputs.cpuPercent);
@@ -1183,6 +1217,7 @@ const plugin = async (args) => {
       + `${minFrameScore > 0 ? ', min' : ''}${minP1 > 0 ? ', p1' : ''} at or above their minimums; leaving through output 1`);
     return { outputFileObj: args.inputFileObj, outputNumber: 1, variables: args.variables };
   } finally {
+    if (!useGpu) releaseReservation();
     try {
       fs.unlinkSync(vmafLog);
     } catch (e) {

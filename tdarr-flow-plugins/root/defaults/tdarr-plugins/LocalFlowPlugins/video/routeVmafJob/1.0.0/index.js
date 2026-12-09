@@ -17,8 +17,14 @@
  *    the job for the GPU node by name (requireGPU,vmaf,<GPU node>): it waits there for a free GPU worker.
  * When the pick is the node and GPU worker the job is already on, it carries on without a requeue.
  *
- * The count is read from the server at one moment, so two jobs routed at the same time can both see a CPU node as empty.
- * Run VMAF holds a lock file on its CPU path, so a CPU node still never runs more than one VMAF score at a time.
+ * The count is read from the server at one moment, so two jobs routed at the same time could both see a CPU node as empty.
+ * So a CPU pick must also claim the node's reservation: the directory <reservation dir>/<node> (default
+ * /temp/.tdarr-routing/vmaf-cpu, on the cache mount every node shares), made with mkdir, which only one caller can do. A job
+ * that cannot claim it does not go to that node. The reservation names its job (owner.json) and is removed by Run VMAF when
+ * the CPU score ends. A reservation whose job the server no longer lists (not running, not staged) for 5 minutes, or that is
+ * older than 6 hours, is taken over: renamed away first (a rename only one caller can do), and only if it still names the same
+ * job. Before routing, a job drops any reservation it holds itself. Run VMAF also scores on the CPU under a per-node lock file,
+ * so a CPU node never runs two VMAF scores at once even if a reservation were lost.
  *
  * Output 1: always. This plugin never fails the flow. The counts and the pick are written to the job log.
  */
@@ -74,6 +80,15 @@ const details = () => ({
       defaultValue: '120',
       inputUI: { type: 'text' },
       tooltip: 'A node the server has not heard from for longer than this is skipped.',
+    },
+    {
+      label: 'Reservation directory',
+      name: 'reservationDir',
+      type: 'string',
+      defaultValue: '/temp/.tdarr-routing/vmaf-cpu',
+      inputUI: { type: 'text' },
+      tooltip: 'On a mount every node shares (the Tdarr cache). A CPU node takes a job only after the job claims <this>/<node> '
+        + 'with mkdir. Run VMAF must be given the same directory. Empty: no reservation (two jobs routed at once can both take a node).',
     },
     {
       label: 'Request timeout seconds',
@@ -177,7 +192,7 @@ const isCpuEligible = (fileObj) => {
  * node is not set (the caller then queues for the GPU node name anyway).
  */
 const chooseVmafNode = ({
-  nodes, queued, file, jobId, here, workerType, now, silentSeconds, gpuNode, cpuNodes, queueDepth,
+  nodes, queued, file, jobId, here, workerType, now, silentSeconds, gpuNode, cpuNodes, queueDepth, exclude = new Map(),
 }) => {
   const notes = [];
   const byName = new Map(nodes.map((n) => [lower(n.name), n]));
@@ -205,6 +220,7 @@ const chooseVmafNode = ({
     const key = lower(name);
     const n = byName.get(key);
     const skip = (why) => notes.push(`skipped ${name}: ${why}`);
+    if (exclude.has(key)) { skip(exclude.get(key)); continue; }
     if (!n) { skip('not registered with the server'); continue; }
     const tags = n.tags.map(lower);
     if (!tags.includes('vmaf')) { skip('does not carry the tag vmaf'); continue; }
@@ -224,6 +240,79 @@ const chooseVmafNode = ({
     return { pick: { kind: 'cpu', name: n.name, tag: n.tags.find((t) => lower(t) === key), why: `the GPU queue is full and ${eligible.why}` }, notes };
   }
   return toGpu('the GPU queue is full and no CPU node is free');
+};
+
+const GRACE_MS = 5 * 60 * 1000; // a reservation whose job the server does not list is kept this long (the server may lag)
+const MAX_AGE_MS = 6 * 60 * 60 * 1000; // a reservation older than this is taken over whatever its job is doing
+
+// The job ids the server knows: running on a worker of any node, or staged (queued or processing).
+const liveJobIds = (nodes, staged) => {
+  const ids = new Set();
+  nodes.forEach((n) => n.workers.forEach((w) => { const id = String((w.job || {}).jobId || ''); if (id) ids.add(id); }));
+  (Array.isArray(staged) ? staged : []).forEach((r) => { const id = String(((r || {}).job || {}).jobId || ''); if (id) ids.add(id); });
+  return ids;
+};
+
+/**
+ * Reservations of CPU nodes, one directory per node under dir. fs and path are passed in so the tests can use a temp dir.
+ * claim(node) -> { ok, why }; dropMine(jobId) removes every reservation that names jobId.
+ */
+const reservations = ({ fs, path, dir, jobId, file, here, now, live, log }) => {
+  const nodeDir = (node) => path.join(dir, lower(node));
+  const readOwner = (d) => { try { return JSON.parse(fs.readFileSync(path.join(d, 'owner.json'), 'utf8')); } catch (e) { return null; } };
+  const writeOwner = (d) => fs.writeFileSync(path.join(d, 'owner.json'),
+    JSON.stringify({ jobId, file: String(file || ''), node: path.basename(d), by: here, created: now }));
+  // Renames d away (only one caller can) and removes it, but only if it still names the owner that was judged stale.
+  const takeOver = (d, owner) => {
+    const aside = `${d}.stale-${jobId}-${now}`;
+    try { fs.renameSync(d, aside); } catch (e) { return false; }
+    const moved = readOwner(aside);
+    const same = (moved === null && owner === null)
+      || (moved && owner && String(moved.jobId) === String(owner.jobId) && Number(moved.created) === Number(owner.created));
+    if (!same) {
+      // it was claimed again in the meantime: put it back if the name is still free
+      try { fs.renameSync(aside, d); } catch (e) { log(`a fresh reservation for ${path.basename(d)} was moved aside by mistake and could not be put back`); }
+      return false;
+    }
+    try { fs.rmSync(aside, { recursive: true, force: true }); } catch (e) { /* removed later */ }
+    return true;
+  };
+  const claim = (node) => {
+    const d = nodeDir(node);
+    try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { return { ok: false, why: `cannot create ${dir}: ${e.code || e.message}` }; }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        fs.mkdirSync(d);
+        writeOwner(d);
+        return { ok: true, why: `claimed ${d}` };
+      } catch (e) {
+        if (e.code !== 'EEXIST') return { ok: false, why: `cannot claim ${d}: ${e.code || e.message}` };
+      }
+      const owner = readOwner(d);
+      if (owner && String(owner.jobId) === jobId) { writeOwner(d); return { ok: true, why: `${d} is already held by this job` }; }
+      let age;
+      if (owner) age = now - Number(owner.created);
+      else { try { age = Date.now() - fs.statSync(d).mtimeMs; } catch (e) { age = 0; } }
+      const isLive = owner ? live.has(String(owner.jobId)) : true;
+      const held = owner ? `held by job ${owner.jobId} from ${owner.by || '?'}, ${Math.round(age / 60000)} min old, `
+        + `${isLive ? 'still running or queued' : 'not listed by the server'}` : 'held (its owner file is not written yet)';
+      const stale = (owner ? !isLive && age > GRACE_MS : age > GRACE_MS) || age > MAX_AGE_MS;
+      if (!stale || attempt > 0) return { ok: false, why: `reserved: ${held}` };
+      if (!takeOver(d, owner)) return { ok: false, why: `reserved: ${held}; another job took it over first` };
+      log(`took over the stale reservation of ${node} (${held})`);
+    }
+    return { ok: false, why: 'reserved' };
+  };
+  const dropMine = () => {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch (e) { return; }
+    names.filter((n) => !n.includes('.stale-')).forEach((n) => {
+      const d = path.join(dir, n);
+      const owner = readOwner(d);
+      if (owner && String(owner.jobId) === jobId && takeOver(d, owner)) log(`dropped this job's earlier reservation of ${n}`);
+    });
+  };
+  return { claim, dropMine };
 };
 
 // One JSON request with an overall deadline. Resolves { body, status, ms, now } (now: the server's clock).
@@ -319,27 +408,43 @@ const plugin = async (args) => {
     log(`server answered: get-nodes HTTP ${nodes.status}, ${list.length} nodes, ${nodes.ms} ms; `
       + `staged jobs HTTP ${staged.status}, ${staged.ms} ms`);
 
-    const { pick, notes } = chooseVmafNode({
-      nodes: list,
-      queued: readQueued(staged.body),
-      file: mine,
-      jobId: String((args.job && args.job.jobId) || ''),
-      here,
-      workerType: args.workerType,
-      now: nodes.now,
-      silentSeconds,
-      gpuNode,
-      cpuNodes,
-      queueDepth,
+    const jobId = String((args.job && args.job.jobId) || '');
+    const resDir = String(args.inputs.reservationDir === undefined || args.inputs.reservationDir === null ? '' : args.inputs.reservationDir).trim();
+    const res = resDir === '' ? null : reservations({
+      fs: require('fs'), path: require('path'), dir: resDir, jobId, file: mine && (mine._id || mine.file), here,
+      now: nodes.now, live: liveJobIds(list, staged.body), log,
     });
-    notes.forEach(log);
-    log(`pick ${pick.name}: ${pick.why}`);
-    return sendTo(pick.name, pick.tag, pick.kind === 'cpu' ? 'CPU overflow' : 'GPU node');
+    if (res) res.dropMine();
+    const exclude = new Map();
+    for (;;) {
+      const { pick, notes } = chooseVmafNode({
+        nodes: list,
+        queued: readQueued(staged.body),
+        file: mine,
+        jobId,
+        here,
+        workerType: args.workerType,
+        now: nodes.now,
+        silentSeconds,
+        gpuNode,
+        cpuNodes,
+        queueDepth,
+        exclude,
+      });
+      if (pick.kind === 'cpu' && res) {
+        const got = res.claim(pick.name);
+        if (!got.ok) { exclude.set(lower(pick.name), got.why); continue; }
+        notes.push(`${pick.name}: ${got.why}`);
+      }
+      notes.forEach(log);
+      log(`pick ${pick.name}: ${pick.why}`);
+      return sendTo(pick.name, pick.tag, pick.kind === 'cpu' ? 'CPU overflow' : 'GPU node');
+    }
   } catch (error) {
     return sendTo(gpuNode, gpuNode, `routing failed (${error && error.message ? error.message : error}), so the job waits for the GPU node`);
   }
 };
 
 module.exports = {
-  details, plugin, framesOf, isTenBit, readNodes, readQueued, isCpuEligible, chooseVmafNode,
+  details, plugin, framesOf, isTenBit, readNodes, readQueued, isCpuEligible, chooseVmafNode, liveJobIds, reservations,
 };
