@@ -2,7 +2,7 @@
  * Route VMAF Job — Local Flow Plugin
  *
  * Decides where a VMAF score is run and sends the job there by requeueing it: the CUDA node by default
- * (requireGPU,vmaf,<GPU node>), and a CPU node (requireCPU,vmaf,<node>) once the CUDA node has a queue and the CPU node would finish the job first. Put it directly
+ * (requireGPU,vmaf,<GPU node>), and a CPU node (requireGPU,vmaf,<node>) once the CUDA node has a queue and the CPU node would finish the job first. Put it directly
  * before the Run VMAF steps, in place of a Tags node: after a requeue the flow carries on at the node AFTER this one.
  *
  * It reads the node list (GET /api/v2/get-nodes) and the staged jobs (cruddb getAll StagedJSONDB), where a job waiting for
@@ -10,9 +10,11 @@
  *
  * 1. VMAF jobs on the GPU node = its busy workers whose step name mentions VMAF, plus the jobs waiting for it (by name, or
  *    with the tag vmaf and no node). Fewer than the queue depth: the GPU node.
- * 2. Otherwise the open CPU nodes: in the configured order, healthy, carrying vmaf and its own name as tags, with a free CPU
- *    slot and fewer VMAF jobs than the CPU queue depth (default 1). Only VMAF jobs on CPU workers count: running ones, and
- *    ones waiting for the node with requireCPU.
+ * 2. Otherwise the open CPU nodes: in the configured order, healthy, carrying vmaf and its own name as tags, with a free GPU
+ *    worker (its GPU worker limit minus its busy GPU workers minus the jobs waiting for it with requireGPU) and fewer VMAF
+ *    jobs than the CPU queue depth (default 1): the VMAF jobs running on it plus the ones waiting for it by name.
+ *    Every VMAF job needs a GPU worker, also on a CPU node: a GPU worker runs the CPU scoring just as well, so no job is
+ *    ever sent to a CPU worker.
  * 3. Between the GPU node and the open CPU nodes, whichever finishes this job first: what the node's VMAF jobs still need +
  *    its waiting VMAF jobs + this job, each at the node's rate. A CPU node is picked only if it finishes first. Without a
  *    rate for the GPU node no comparison is made, and a CPU node without a rate is left out of it.
@@ -37,7 +39,7 @@
  * requeued with requireGPU,vmaf and Tdarr places it.
  *
  * It does not requeue by itself: in a real job Tdarr ignored queueTags set by a Local plugin. It records the pick in
- * args.variables.user.routeWorkerType (GPU or CPU) and args.variables.user.routeNodeTags (e.g. encoder,naples-local), and the
+ * args.variables.user.routeWorkerType (always GPU for a requeue) and args.variables.user.routeNodeTags (e.g. encoder,naples-local), and the
  * Tags: Worker Type node placed right after it, with Required Transcode Worker Type {{{args.variables.user.routeWorkerType}}}
  * and Required Node Tags {{{args.variables.user.routeNodeTags}}}, does the requeue (or carries on when this worker already
  * matches; "no requeue needed" is recorded as CPUorGPU with no tags).
@@ -95,7 +97,8 @@ const details = () => ({
       type: 'number',
       defaultValue: '1',
       inputUI: { type: 'text' },
-      tooltip: 'VMAF jobs running on CPU workers plus waiting for CPU workers, per CPU node, before the node counts as full.',
+      tooltip: 'VMAF jobs running on a CPU node plus waiting for it, before the node counts as full. All of them run on '
+        + 'GPU workers.',
     },
     {
       label: 'VMAF rates',
@@ -231,7 +234,6 @@ const readNodes = (nodesJson) => Object.values(nodesJson || {}).map((n) => ({
   tags: String(n.nodeTags || '').split(',').map((t) => t.trim()).filter((t) => t !== ''),
   paused: n.nodePaused === true,
   lastSeen: Number(n.lastSeenTime) || 0,
-  cpuLimit: Number((n.workerLimits || {}).transcodecpu) || 0,
   gpuLimit: Number((n.workerLimits || {}).transcodegpu) || 0,
   workers: Object.values(n.workers || {}).filter((w) => w && w.idle !== true),
 }));
@@ -292,13 +294,14 @@ const chooseVmafNode = ({
 
   const cpus = cpuNodes.map((name) => usable(name, 'vmaf')).filter(Boolean);
   const cpuPick = (c, why) => ({ pick: { kind: 'cpu', name: c.name, tag: c.tag, why }, notes });
-  // Open CPU nodes: a free CPU slot and fewer VMAF jobs on CPU workers (running, or waiting for a CPU worker) than the depth.
+  // Open CPU nodes: a free GPU worker (every VMAF job runs on one) and fewer VMAF jobs (running, or waiting for the node)
+  // than the depth.
   const open = cpus.filter((c) => {
-    const busyCpu = others(c.node).filter((w) => w.workerType === 'transcodecpu').length;
-    const pinnedCpu = waitingFor(c.key).filter((q) => q.tags.some((t) => t.startsWith('requirecpu'))).length;
-    const free = c.node.cpuLimit - busyCpu - pinnedCpu;
-    const jobs = scoring(c.node).filter((w) => w.workerType === 'transcodecpu').length + pinnedCpu;
-    notes.push(`${c.name}: free CPU slots ${free}, VMAF jobs on CPU ${jobs}, CPU queue depth ${cpuQueueDepth}`);
+    const busyGpuWorkers = others(c.node).filter((w) => w.workerType === 'transcodegpu').length;
+    const pinned = waitingFor(c.key).filter((q) => q.tags.some((t) => t.startsWith('requiregpu'))).length;
+    const free = c.node.gpuLimit - busyGpuWorkers - pinned;
+    const jobs = scoring(c.node).length + waitingScores(c.key).length;
+    notes.push(`${c.name}: free GPU workers ${free}, VMAF jobs ${jobs}, CPU queue depth ${cpuQueueDepth}`);
     return free > 0 && jobs < cpuQueueDepth;
   });
 
@@ -462,10 +465,8 @@ const plugin = async (args) => {
     if (!pick) return noPin('no node is usable');
     log(`pick ${pick.kind === 'queue' ? 'no node' : pick.name}: ${pick.why}`);
     if (pick.kind === 'queue') return requeue('requireGPU,vmaf', 'the job is left unpinned');
-    const worker = pick.kind === 'gpu' ? 'transcodegpu' : 'transcodecpu';
-    if (lower(pick.name) === lower(here) && args.workerType === worker) return stay('the pick is the node this job is on');
-    const tags = pick.kind === 'gpu' ? `requireGPU,vmaf,${pick.tag}` : `requireCPU,vmaf,${pick.tag}`;
-    return requeue(tags, `pick ${pick.name}`);
+    if (lower(pick.name) === lower(here) && args.workerType === 'transcodegpu') return stay('the pick is the node this job is on');
+    return requeue(`requireGPU,vmaf,${pick.tag}`, `pick ${pick.name}`);
   } catch (error) {
     return noPin(`routing failed (${error && error.message ? error.message : error})`);
   }
