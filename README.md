@@ -562,13 +562,13 @@ Several overlays are separated by `|`. Put it on the server container only; remo
   probe data Tdarr holds, `format.tags`; if that has none, from an `ffmpeg -f ffmetadata` read of the file) and merges them with this run's.
   The tags that describe an encode (`TDARR_ENCODE_PARAMS`, `TDARR_QUALITY_TIER`, `TDARR_SOURCE_CLASS`, `TDARR_SOURCE_BPP`,
   `TDARR_SOURCE_VIDEO_KBPS`, `TDARR_SOURCE_PEAK_KBPS`, `TDARR_SOURCE_FILE`, `TDARR_SIZE_RATIO`, `TDARR_VMAF_SCORE`, `TDARR_ENCODE_VERSION`, `TDARR_ENCODE_TRAIL`) are rewritten only when this run re-encoded the video
-  (the trail has `converter-encode-done`); when it did not, and the original already carries `TDARR_ENCODE_PARAMS` or `TDARR_ENCODE_TRAIL`,
+  (the trail has a label listed in the `encodeDoneLabels` input, default `encoder-encode-done`); when it did not, and the original already carries `TDARR_ENCODE_PARAMS` or `TDARR_ENCODE_TRAIL`,
   they are kept as the encode run wrote them. `TDARR_PIPELINE_VERSION` and `TDARR_TRAIL` always describe the run that wrote them, so
   `TDARR_ENCODE_VERSION` and `TDARR_ENCODE_TRAIL` are copies of those two taken at the encode run. When the run tried to encode and
-  then **restored the original** (the trail has `encoder-quality-bypass`; the Encoder's "Restored original" step is the only place that label is
+  then **restored the original** (the trail has a label listed in `restoredOriginalLabels`, default `encoder-quality-bypass`; the Encoder's "Restored original" step is the only place that label is
   stamped), the file still holds the original video, so the attempt's `TDARR_ENCODE_PARAMS`, `TDARR_QUALITY_TIER` and `TDARR_VMAF_SCORE` are not
   written, and neither are `TDARR_ENCODE_VERSION` and `TDARR_ENCODE_TRAIL`; the source tags, `TDARR_SIZE_RATIO` and `TDARR_TRAIL` still are, so the
-  trail records the attempt. A restore wins over `converter-encode-done` if a trail has both, and tags from a real earlier encode are still kept.
+  trail records the attempt. A restore wins over the encode-done labels if a trail has both, and tags from a real earlier encode are still kept. `TDARR_QUALITY_TIER` is read from the library variable `qualityTier` (the one Set Quality With Tier Offset and Run VMAF read) and is not written when that is not set. A flow that still writes `converter-encode-done` needs it in `encodeDoneLabels`.
   Files restored before this change keep the failed attempt's tags until they are processed again. Any other `TDARR_` tag on the original is
   carried over unchanged. `TDARR_SOURCE_FILE` is the full path of the original library file the job was queued for, as Tdarr saw it (for example
   `/downloads/usenet/completed/.../name.mkv`); it is in the encode group, so a later pass keeps the path the encode run recorded, and a file

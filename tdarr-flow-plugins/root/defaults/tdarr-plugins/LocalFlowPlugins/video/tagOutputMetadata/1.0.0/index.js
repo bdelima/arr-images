@@ -5,9 +5,9 @@ const details = () => ({
     + 'global call. Must be the ONLY node that writes global tags (mkvpropedit --tags '
     + 'replaces rather than merges) and must run after Stream Cleanup has already '
     + 'removed the existing global tags (mkvmerge --no-global-tags). The TDARR_ tags the original file already carries are '
-    + 'read first: when this run did not encode (the trail has no converter-encode-done), the tags that describe the earlier '
+    + 'read first: when this run did not encode (the trail has none of the encode-done labels), the tags that describe the earlier '
     + 'encode are kept, and TDARR_ENCODE_VERSION and TDARR_ENCODE_TRAIL keep that run\'s pipeline version and step trail. '
-    + 'When this run restored the original after an encode attempt (the trail has encoder-quality-bypass), the attempt\'s '
+    + 'When this run restored the original after an encode attempt (the trail has one of the restored-original labels), the attempt\'s '
     + 'TDARR_ENCODE_PARAMS, TDARR_QUALITY_TIER and TDARR_VMAF_SCORE are not written, because the file still holds the original video; '
     + 'TDARR_TRAIL records the attempt. '
     + 'TDARR_PIPELINE_VERSION and TDARR_TRAIL always describe this run.',
@@ -27,6 +27,22 @@ const details = () => ({
       defaultValue: '2026.11',
       inputUI: { type: 'text' },
       tooltip: 'Pipeline/flow version stamp burned into every file this node runs on.',
+    },
+    {
+      name: 'encodeDoneLabels',
+      type: 'string',
+      defaultValue: 'encoder-encode-done',
+      inputUI: { type: 'text' },
+      tooltip: 'Comma-separated Mark Step labels. When the step trail holds any of them, this run re-encoded the video, so the encode '
+        + 'tags are rewritten. Set these to the label your Encoder flow\'s "encode finished" Mark Step node writes.',
+    },
+    {
+      name: 'restoredOriginalLabels',
+      type: 'string',
+      defaultValue: 'encoder-quality-bypass',
+      inputUI: { type: 'text' },
+      tooltip: 'Comma-separated Mark Step labels. When the step trail holds any of them, an encode attempt in this run ended with the '
+        + 'original video put back, so the attempt\'s encode tags are not written. This wins over the encode-done labels.',
     },
   ],
   outputs: [
@@ -73,9 +89,21 @@ const ATTEMPT_TAGS = ['TDARR_ENCODE_PARAMS', 'TDARR_QUALITY_TIER', 'TDARR_VMAF_S
 // Tags that always describe the run that is writing them.
 const RUN_TAGS = ['TDARR_PIPELINE_VERSION', 'TDARR_TRAIL'];
 
-// true when the step trail holds an entry with this label (entries are "n|label|node|worker|time", separated by ";")
-const trailHasLabel = (trail, label) => String(trail || '')
-  .split(';').some((entry) => entry.trim().split('|')[1] === label);
+// true when the step trail holds an entry whose label is any of the comma-separated labels given (entries are "n|label|node|worker|time", separated by ";")
+const trailHasLabel = (trail, labels) => {
+  const wanted = String(labels || '').split(',').map((l) => l.trim()).filter((l) => l !== '');
+  return String(trail || '').split(';').some((entry) => wanted.includes(entry.trim().split('|')[1]));
+};
+
+// The library variable qualityTier (args.userVariables.library.qualityTier), trimmed; '' when it is not set.
+const libraryQualityTier = (args) => {
+  try {
+    const value = args.userVariables && args.userVariables.library && args.userVariables.library.qualityTier;
+    return String(value === undefined || value === null ? '' : value).trim();
+  } catch (e) {
+    return '';
+  }
+};
 
 // ffmpeg's ffmetadata text: "KEY=value" lines before the first [SECTION], with \ = ; # and newline escaped by a backslash.
 const parseFfmetadata = (text) => {
@@ -219,7 +247,8 @@ const plugin = async (args) => {
 
   const freshTags = {
     TDARR_ENCODE_PARAMS: v.tdarrEncodeParams,
-    TDARR_QUALITY_TIER: v.tdarrQualityTier,
+    // the library variable qualityTier, the same one Set Quality With Tier Offset and Run VMAF read
+    TDARR_QUALITY_TIER: libraryQualityTier(args),
     TDARR_SOURCE_CLASS: v.tdarrSourceClass,
     TDARR_PIPELINE_VERSION: args.inputs.pipelineVersion,
     TDARR_SOURCE_BPP: v.tdarrSourceBpp,
@@ -243,10 +272,10 @@ const plugin = async (args) => {
   });
 
   const existing = await readExistingTags(args);
-  // The Encoder flow's "Mark step: Restored original" node (label encoder-quality-bypass) is the only place the original is put
+  // The Encoder flow's "Mark step: Restored original" node (its label is the restoredOriginalLabels input) is the only place the original is put
   // back after an attempt. The file then holds the original video whatever the trail says before it, so a restore wins.
-  const restoredThisRun = trailHasLabel(v.tdarrTrail, 'encoder-quality-bypass');
-  const encodedThisRun = !restoredThisRun && trailHasLabel(v.tdarrTrail, 'converter-encode-done');
+  const restoredThisRun = trailHasLabel(v.tdarrTrail, args.inputs.restoredOriginalLabels);
+  const encodedThisRun = !restoredThisRun && trailHasLabel(v.tdarrTrail, args.inputs.encodeDoneLabels);
   const merged = mergeTags({
     fresh: freshTags, existing: existing.tags, encodedThisRun, restoredThisRun,
   });
