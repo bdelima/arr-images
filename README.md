@@ -481,7 +481,9 @@ Several overlays are separated by `|`. Put it on the server container only; remo
   (from each worker's ETA). The cheapest wins; within `tieBandPercent` (10) of it the lowest Tdarr priority number wins. Pin: `requireGPU,encoder,<node>`.
   *Route VMAF Job:* the GPU node (`gpuNode`, `naples-nvidia`) while its VMAF jobs, running plus waiting, are below `queueDepth` (5): `requireGPU,vmaf,<node>`. Otherwise the first open node of
   `cpuNodes` (`drakebay-gpu, ojochal-gpu`), which must carry the new tag `vmaf-cpu` (one VMAF job at a time): `requireCPU,vmaf-cpu,<node>`. With all of those busy, whichever finishes the job
-  first by the `vmafRates` lines (`node=fps`, blank by default: the GPU node then). Another job's frames are estimated from its duration at 24 fps.
+  first by the `vmafRates` lines (`node=fps` for 1080p 8-bit, blank by default: the GPU node then). Resolution and bit depth change scoring speed, so each job counts as frames x
+  (width x height / 2073600), times `bitDepthFactor` (1.6, measured on the CUDA node: about 480 a second at 8 bits and 300 at 10) when scored at 10 bits; a running job with an ETA is taken
+  at its ETA. Another job's record has no frame rate or pixel format, so its frames are duration x 24 and it counts as 10-bit when its step name, UHD size or file name says so.
   Tested with made-up server answers and read-only calls to a live server; no requeue by these plugins has run in a real Tdarr job.
 - **Compare File Duration To Video (not wired into any flow).** `compareFileDurationToVideo` is Compare File Duration Ratio with a different reference: it compares the working file's
   container duration with the *original's video stream duration*, not the original's container duration. A dropped track that runs longer than the video (a Portuguese E-AC-3 track

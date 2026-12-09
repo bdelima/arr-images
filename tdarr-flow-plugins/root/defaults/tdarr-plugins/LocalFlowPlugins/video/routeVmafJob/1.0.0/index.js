@@ -12,11 +12,18 @@
  *    with the tag vmaf and no node). Fewer than the queue depth: the GPU node.
  * 2. Otherwise the first CPU node, in the configured order, that is healthy, carries vmaf-cpu and its own name as tags, has
  *    a free CPU slot and has no VMAF job running or waiting.
- * 3. Otherwise whichever finishes this job first: GPU = (frames still to score there + this job) / GPU rate; CPU node =
- *    what its VMAF job still needs (its ETA) + waiting VMAF jobs + this job at its rate. Without a rate for the GPU node
- *    no comparison is made and the job goes to the GPU node; a CPU node without a rate is left out.
+ * 3. Otherwise whichever finishes this job first: what the node's VMAF jobs still need + its waiting VMAF jobs + this job,
+ *    each at the node's rate. Without a rate for the GPU node no comparison is made and the job goes to the GPU node; a CPU
+ *    node without a rate is left out.
  *
- * Another job's frames are estimated from its duration at 24 fps (its staged record carries no frame rate).
+ * Resolution and bit depth change scoring speed a lot, so work is counted in 1080p 8-bit frames:
+ * frames x (width x height / 2073600), times the 10-bit factor when scored at 10 bits. Rates are in the same unit. On the
+ * CUDA node, 499 logged runs gave about 480 a second at 8 bits and 300 at 10 bits, from 720p to 4K (factor 1.6); the factor
+ * has not been measured on a CPU node. A running VMAF job with an ETA is taken at its ETA, which already reflects both.
+ *
+ * Another job's record on the server holds its size and duration but no frame rate or pixel format: its frames are taken
+ * as duration x 24 fps, and it counts as 10-bit when its step name says 10 bit, it is UHD, or its file name says 10bit,
+ * HDR or DV.
  *
  * "Healthy" is: listed by the server, not paused, seen within the silent-node limit. When the pick is the node and worker
  * the job is already on, it carries on without a requeue. When it cannot choose (the server does not answer, no usable
@@ -76,7 +83,16 @@ const details = () => ({
       type: 'string',
       defaultValue: '',
       inputUI: { type: 'textarea', style: { height: '80px' } },
-      tooltip: 'One line per node: node=frames per second, e.g. naples-nvidia=491. Used only when every CPU node is busy.',
+      tooltip: 'One line per node: node=1080p 8-bit frames per second, e.g. naples-nvidia=480. Other sizes and 10-bit are '
+        + 'worked out from it. Used only when every CPU node is busy.',
+    },
+    {
+      label: '10-bit factor',
+      name: 'bitDepthFactor',
+      type: 'number',
+      defaultValue: '1.6',
+      inputUI: { type: 'text' },
+      tooltip: 'How many times longer a frame takes to score at 10 bits than at 8. 1.6 was measured on the CUDA node.',
     },
     {
       label: 'Silent-node limit seconds',
@@ -101,6 +117,7 @@ const details = () => ({
 });
 
 const ASSUMED_FPS = 24; // only for jobs whose records carry no frame rate (other jobs in the server's lists)
+const UNIT_PIXELS = 1920 * 1080;
 
 const lower = (s) => String(s === undefined || s === null ? '' : s).trim().toLowerCase();
 
@@ -162,6 +179,30 @@ const framesOf = (fileObj) => {
   return Math.round(duration * (fps || ASSUMED_FPS));
 };
 
+// Whether a file is scored at 10 bits: from its pixel format when the scan data has one, else (the server's slim records)
+// from its size and name.
+const isTenBit = (fileObj) => {
+  const streams = (fileObj && fileObj.ffProbeData && fileObj.ffProbeData.streams) || [];
+  const stream = streams.find((s) => s && s.codec_type === 'video'
+    && !(s.disposition && Number(s.disposition.attached_pic) === 1)) || {};
+  if (stream.pix_fmt || stream.bits_per_raw_sample || stream.profile) {
+    return /(p10|p12|10le|12le|10be|12be)/.test(String(stream.pix_fmt || ''))
+      || Number(stream.bits_per_raw_sample) > 8 || /main 10/i.test(String(stream.profile || ''));
+  }
+  const name = String((fileObj && (fileObj._id || fileObj.file)) || '').split('/').pop();
+  return Number(stream.width) >= 3000 || /(10.?bit|(^|[^a-z])(hdr(10)?(p|\+)?|dv|dovi)([^a-z]|$))/i.test(name);
+};
+
+// The scoring work of a file in 1080p 8-bit frames; 0 when its frames cannot be worked out. An unknown size counts as 1080p.
+const workOf = (fileObj, bitDepthFactor, tenBit) => {
+  const streams = (fileObj && fileObj.ffProbeData && fileObj.ffProbeData.streams) || [];
+  const stream = streams.find((s) => s && s.codec_type === 'video'
+    && !(s.disposition && Number(s.disposition.attached_pic) === 1)) || {};
+  const pixels = Number(stream.width) * Number(stream.height);
+  const size = pixels > 0 ? pixels / UNIT_PIXELS : 1;
+  return framesOf(fileObj) * size * (tenBit || isTenBit(fileObj) ? bitDepthFactor : 1);
+};
+
 const readNodes = (nodesJson) => Object.values(nodesJson || {}).map((n) => ({
   name: String(n.nodeName || ''),
   tags: String(n.nodeTags || '').split(',').map((t) => t.trim()).filter((t) => t !== ''),
@@ -186,7 +227,7 @@ const stagedFileByJob = (staged) => new Map((Array.isArray(staged) ? staged : []
  * The decision, with no I/O. Returns { pick, notes }: pick is { kind: 'gpu' | 'cpu', name, tag, why } or null.
  */
 const chooseVmafNode = ({
-  nodes, queued, files, rates, frames, jobId, now, silentSeconds, gpuNode, cpuNodes, queueDepth,
+  nodes, queued, files, rates, work, jobId, now, silentSeconds, gpuNode, cpuNodes, queueDepth, bitDepthFactor,
 }) => {
   const notes = [];
   const byName = new Map(nodes.map((n) => [lower(n.name), n]));
@@ -243,22 +284,25 @@ const chooseVmafNode = ({
   const gpuRate = rates.get(gpu.key);
   if (!gpuRate) return toGpu('no VMAF rate entered for the GPU node, so completion times cannot be compared');
 
-  const left = (w) => {
+  // Seconds a running VMAF job still needs: its ETA, else (just started, or waiting for the GPU lock) its work left.
+  const secondsLeft = (w, rate) => {
+    const eta = etaSeconds(w.ETA);
+    if (eta > 0) return eta;
     const done = Math.min(Math.max(Number(w.percentage) || 0, 0), 100) / 100;
-    return framesOf(files.get(jobOf(w))) * (1 - done);
+    const tenBit = /10.?bit/i.test(String(w.status || ''));
+    return (workOf(files.get(jobOf(w)), bitDepthFactor, tenBit) * (1 - done)) / rate;
   };
-  const gpuFrames = scoring(gpu.node).reduce((sum, w) => sum + left(w), 0)
-    + gpuWaiting.reduce((sum, q) => sum + framesOf(q.file), 0);
-  const gpuSeconds = (gpuFrames + frames) / gpuRate;
+  const secondsFor = (n, waitingJobs, rate) => scoring(n).reduce((sum, w) => sum + secondsLeft(w, rate), 0)
+    + waitingJobs.reduce((sum, q) => sum + workOf(q.file, bitDepthFactor) / rate, 0)
+    + work / rate;
+  const gpuSeconds = secondsFor(gpu.node, gpuWaiting, gpuRate);
   notes.push(`${gpu.name} would finish this job in ${Math.round(gpuSeconds)} s`);
 
   let best = null;
   cpus.forEach((c) => {
     const rate = rates.get(c.key);
     if (!rate) { notes.push(`${c.name}: no VMAF rate entered, left out of the comparison`); return; }
-    const running = scoring(c.node).reduce((sum, w) => sum + (etaSeconds(w.ETA) || left(w) / rate), 0);
-    const waiting = waitingScores(c.key).reduce((sum, q) => sum + framesOf(q.file) / rate, 0);
-    const seconds = running + waiting + frames / rate;
+    const seconds = secondsFor(c.node, waitingScores(c.key), rate);
     notes.push(`${c.name} would finish this job in ${Math.round(seconds)} s`);
     if (best === null || seconds < best.seconds) best = { c, seconds };
   });
@@ -342,8 +386,11 @@ const plugin = async (args) => {
     const timeoutMs = number('timeoutSeconds', 5, 0.1) * 1000;
     const rates = parseRates(args.inputs.vmafRates, log);
 
-    const frames = framesOf(args.inputFileObj) || framesOf(args.originalLibraryFile);
-    log(`this job: ${frames || 'unknown'} frames; now on ${here || '(unknown node)'} (${args.workerType || 'unknown worker'})`);
+    const bitDepthFactor = number('bitDepthFactor', 1.6, 0.01);
+    const mine = framesOf(args.inputFileObj) ? args.inputFileObj : args.originalLibraryFile;
+    const work = workOf(mine, bitDepthFactor);
+    log(`this job: ${framesOf(mine) || 'unknown'} frames, ${isTenBit(mine) ? '10-bit' : '8-bit'}, `
+      + `${Math.round(work)} in 1080p 8-bit frames; now on ${here || '(unknown node)'} (${args.workerType || 'unknown worker'})`);
 
     const [nodes, staged] = await Promise.all([
       requestJson(`${server}/api/v2/get-nodes`, undefined, timeoutMs),
@@ -358,7 +405,8 @@ const plugin = async (args) => {
       queued: readQueued(staged.body),
       files: stagedFileByJob(staged.body),
       rates,
-      frames,
+      work,
+      bitDepthFactor,
       jobId: String((args.job && args.job.jobId) || ''),
       now: nodes.now,
       silentSeconds,
@@ -379,5 +427,5 @@ const plugin = async (args) => {
 };
 
 module.exports = {
-  details, plugin, parseRates, etaSeconds, framesOf, readNodes, readQueued, stagedFileByJob, chooseVmafNode,
+  details, plugin, parseRates, etaSeconds, framesOf, isTenBit, workOf, readNodes, readQueued, stagedFileByJob, chooseVmafNode,
 };
