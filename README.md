@@ -473,20 +473,22 @@ Several overlays are separated by `|`. Put it on the server container only; remo
 - **Route Encode Job and Route VMAF Job (not wired into any flow).** `routeEncodeJob` and `routeVmafJob` pick the node for a job themselves, because Tdarr's dispatcher ignores node priority, and send
   it there by requeueing with the node's name as a required tag. Each replaces a Tags node directly before the work: after a requeue the flow resumes at the *next* node, so a job is routed once.
   Both read the node list (`GET /api/v2/get-nodes`) and the staged jobs (`StagedJSONDB`, where a waiting job's status is `queued:<tags>`) from the server (input `serverUrl`,
-  default `http://naples.lan:8266`, no API key). Both have one output, never fail the flow and log every candidate. When they cannot choose (server not answering, no usable node) they pin nothing:
-  a job whose worker can already do the work stays, any other is requeued with `requireGPU,encoder` or `requireGPU,vmaf` for Tdarr to place.
+  default `http://naples.lan:8266`, no API key). Both have one output, never fail the flow and log every candidate. When Route Encode Job cannot choose (server not answering, no usable node) it pins nothing:
+  a job whose worker can already do the work stays, any other is requeued with `requireGPU,encoder` for Tdarr to place. Route VMAF Job always names a node (see below).
   *Route Encode Job:* a candidate carries `encoder` and its own name as tags, is not paused or silent (`silentSeconds`, 120), has a line in `capacityCurves` (`node=c1,c2,c3`: total 1080p 8-bit
   frames per second with 1, 2, 3 encodes; **blank by default, so nothing is picked until it is filled in**) and has a free GPU slot after the jobs already waiting for it. A job weighs
   frames x (width x height / 2073600) (x `bitDepthFactor` for 10-bit). The cost of a node is this job's finish time there plus the delay it causes the encodes already running or waiting there
   (from each worker's ETA). The cheapest wins; within `tieBandPercent` (10) of it the lowest Tdarr priority number wins. Pin: `requireGPU,encoder,<node>`.
-  *Route VMAF Job:* every VMAF job runs on a GPU worker (a GPU worker runs CPU scoring just as well), and every VMAF node carries the tag `vmaf` plus its own name. The GPU node (`gpuNode`, `naples-nvidia`) while its VMAF jobs, running plus waiting, are below `queueDepth` (5): `requireGPU,vmaf,<node>`. Otherwise the open nodes of
-  `cpuNodes` (`drakebay-gpu, ojochal-gpu`): healthy, with a free GPU worker and fewer VMAF jobs (running plus waiting for it) than `cpuQueueDepth` (1). Between the GPU node and those, whichever finishes the job
-  first by the `vmafRates` lines (`node=1080p 8-bit fps,4K 10-bit fps`, e.g. `drakebay-gpu=210,25`; blank by default: the GPU node then); a CPU node is picked only if it finishes first. When the GPU node is the pick but has no free GPU worker, the job is requeued
-  with `requireGPU,vmaf` and no node name, so Tdarr places it. Resolution and bit depth change scoring speed, so each job counts as frames x
-  (width x height / 2073600), times the node's 10-bit factor when scored at 10 bits. That factor comes from the line's two figures (it differs: about 1.4 on CUDA, 2.1 on drakebay's CPU),
-  else from `bitDepthFactor` (1.6); a running job with an ETA is taken
-  at its ETA. Another job's record has no frame rate or pixel format, so its frames are duration x 24 and it counts as 10-bit when its step name, UHD size or file name says so.
-  Tested with made-up server answers and read-only calls to a live server; the pinned requeue of both routers (a Tags: Worker Type node set to GPU for Encode, CPUorGPU for VMAF, with Required Node Tags {{{args.variables.user.routeNodeTags}}}) has run in real Tdarr jobs; the unpinned VMAF requeue has not.
+  *Route VMAF Job (0.26.0):* every VMAF job runs on a GPU worker, every VMAF node carries the tag `vmaf` plus its own name, and **every requeue names a node**. In 0.24.0 and 0.25.x a job
+  whose GPU node was full was requeued with plain `requireGPU,vmaf`; drakebay and ojochal carry `vmaf` too, so a job that had just encoded there met the tags and scored on that node's CPU
+  without moving, and several piled up on one node (five jobs, some 4K and 10-bit, on drakebay and ojochal on 9 Dec 2026, none of them picked by the CPU rule). The rules now:
+  the GPU node (`gpuNode`, `naples-nvidia`) while its VMAF jobs, running plus waiting, are below `queueDepth` (5). When the queue is full, a job of at most 1920x1080 and 8-bit may go to the first
+  node of `cpuNodes` (`drakebay-gpu, ojochal-gpu`) that is healthy, has **no** VMAF job running or waiting for it, and has a free GPU worker (or the job is already on one of its GPU workers).
+  4K (anything above 1920x1080) and 10-bit jobs never go to a CPU node. Everything else (no CPU node free, 4K or 10-bit, the server not answering within `timeoutSeconds`, now 15, any error)
+  is requeued with `requireGPU,vmaf,<GPU node>` and waits for a free GPU worker there. A job already on the picked node's GPU worker carries on. The inputs `cpuQueueDepth`, `vmafRates` and
+  `bitDepthFactor` are gone (a value left in a flow is ignored). A node's VMAF jobs are its workers whose step name mentions VMAF plus the staged jobs waiting for it, read once
+  when the job is routed, so two jobs routed in the same few seconds can both see a CPU node as empty; Run VMAF's CPU lock (below) is what keeps a CPU node to one score at a time.
+  Tested with made-up server answers and read-only calls to a live server; the pinned requeue of both routers (a Tags: Worker Type node set to GPU for Encode, CPUorGPU for VMAF, with Required Node Tags {{{args.variables.user.routeNodeTags}}}) has run in real Tdarr jobs; the 0.26.0 VMAF rules have been tested only with made-up server answers.
 - **Compare File Duration To Video (not wired into any flow).** `compareFileDurationToVideo` is Compare File Duration Ratio with a different reference: it compares the working file's
   container duration with the *original's video stream duration*, not the original's container duration. A dropped track that runs longer than the video (a Portuguese E-AC-3 track
   2.5 minutes longer, which the pipeline removes) no longer pushes the new file below the minimum. Same three outputs and inputs as the community plugin: 1 within the limits, 2 shorter than
@@ -654,11 +656,12 @@ Several overlays are separated by `|`. Put it on the server container only; remo
 - **Run VMAF scores on the GPU or the CPU, whichever the node has.** Run VMAF looks for the file in its input *GPU device file* (default
   `/dev/nvidiactl`, which a container with the NVIDIA runtime has) and picks the path for that run, logging which and why. With it: the GPU path as
   before (NVDEC decode, `scale_cuda`, `libvmaf_cuda`, one run at a time under the lock file). Without it: the CPU path (software decode, the `format`
-  filter, the plain `libvmaf` filter, no lock), so a node without a GPU such as drakebay or ojochal can run the Encoder's VMAF step too. Both write
+  filter, the plain `libvmaf` filter), so a node without a GPU such as drakebay or ojochal can run the Encoder's VMAF step too. Both write
   the same per-frame log and everything after scoring (the mean, min, p1, the counts, the output) is the same. The CPU path is about seven times
   slower (47 fps on 6 threads at 1080p, one clip, against the GPU), so its threads are limited by the input *CPU path: percent of the node CPUs*
-  (default 50, a whole number from 1 to 100, rounded to whole threads and at least 1, so a 6-CPU node uses 3 and a 16-CPU node uses 8); it takes no lock,
-  so two runs can overlap, and the share is what keeps one from taking the whole node.
+  (default 50, a whole number from 1 to 100, rounded to whole threads and at least 1, so a 6-CPU node uses 3 and a 16-CPU node uses 8). Since 0.26.0 the CPU path
+  runs under its own lock file (input *CPU path: lock file*, `cpuLockFile`, default `/temp/vmaf-cpu.lock`, local to the node): a second CPU score on the same node waits for the first
+  instead of running alongside it, holding its worker while it waits. Empty turns the lock off. It needs `flock` on the node, as the GPU path already does.
   A GPU node whose CUDA run fails fails the job; it does not quietly score on the CPU. Both paths need `ffmpeg-vmaf-cuda` from the
   `tdarr-vmaf-cuda` overlay **at version 0.2.0 or later** on nodes without a GPU (earlier builds do not start without an NVIDIA driver). Whether
   `/dev/nvidiactl` is present in the Tdarr containers on naples (and absent on drakebay and ojochal) has not been checked; the job log line
