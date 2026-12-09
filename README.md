@@ -481,8 +481,9 @@ Several overlays are separated by `|`. Put it on the server container only; remo
   (from each worker's ETA). The cheapest wins; within `tieBandPercent` (10) of it the lowest Tdarr priority number wins. Pin: `requireGPU,encoder,<node>`.
   *Route VMAF Job:* the GPU node (`gpuNode`, `naples-nvidia`) while its VMAF jobs, running plus waiting, are below `queueDepth` (5): `requireGPU,vmaf,<node>`. Otherwise the first open node of
   `cpuNodes` (`drakebay-gpu, ojochal-gpu`), which must carry the new tag `vmaf-cpu` (one VMAF job at a time): `requireCPU,vmaf-cpu,<node>`. With all of those busy, whichever finishes the job
-  first by the `vmafRates` lines (`node=fps` for 1080p 8-bit, blank by default: the GPU node then). Resolution and bit depth change scoring speed, so each job counts as frames x
-  (width x height / 2073600), times `bitDepthFactor` (1.6, measured on the CUDA node: about 480 a second at 8 bits and 300 at 10) when scored at 10 bits; a running job with an ETA is taken
+  first by the `vmafRates` lines (`node=1080p 8-bit fps,4K 10-bit fps`, e.g. `drakebay-gpu=210,25`; blank by default: the GPU node then). Resolution and bit depth change scoring speed, so each job counts as frames x
+  (width x height / 2073600), times the node's 10-bit factor when scored at 10 bits. That factor comes from the line's two figures (it differs: about 1.4 on CUDA, 2.1 on drakebay's CPU),
+  else from `bitDepthFactor` (1.6); a running job with an ETA is taken
   at its ETA. Another job's record has no frame rate or pixel format, so its frames are duration x 24 and it counts as 10-bit when its step name, UHD size or file name says so.
   Tested with made-up server answers and read-only calls to a live server; no requeue by these plugins has run in a real Tdarr job.
 - **Compare File Duration To Video (not wired into any flow).** `compareFileDurationToVideo` is Compare File Duration Ratio with a different reference: it compares the working file's

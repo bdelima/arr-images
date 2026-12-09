@@ -17,9 +17,10 @@
  *    node without a rate is left out.
  *
  * Resolution and bit depth change scoring speed a lot, so work is counted in 1080p 8-bit frames:
- * frames x (width x height / 2073600), times the 10-bit factor when scored at 10 bits. Rates are in the same unit. On the
- * CUDA node, 499 logged runs gave about 480 a second at 8 bits and 300 at 10 bits, from 720p to 4K (factor 1.6); the factor
- * has not been measured on a CPU node. A running VMAF job with an ETA is taken at its ETA, which already reflects both.
+ * frames x (width x height / 2073600), times the node's 10-bit factor when scored at 10 bits. A node's rate line gives its
+ * 1080p 8-bit fps and, optionally, its 4K 10-bit fps; the factor is worked out from the two, because it differs between
+ * nodes (CUDA about 480 and 85, 1.4; drakebay's CPU 210 and 25, 2.1). A node with no second figure uses the 10-bit factor
+ * input (1.6, from 499 logged CUDA runs). A running VMAF job with an ETA is taken at its ETA, which already reflects both.
  *
  * Another job's record on the server holds its size and duration but no frame rate or pixel format: its frames are taken
  * as duration x 24 fps, and it counts as 10-bit when its step name says 10 bit, it is UHD, or its file name says 10bit,
@@ -83,8 +84,8 @@ const details = () => ({
       type: 'string',
       defaultValue: '',
       inputUI: { type: 'textarea', style: { height: '80px' } },
-      tooltip: 'One line per node: node=1080p 8-bit frames per second, e.g. naples-nvidia=480. Other sizes and 10-bit are '
-        + 'worked out from it. Used only when every CPU node is busy.',
+      tooltip: 'One line per node: node=1080p 8-bit fps, 4K 10-bit fps - e.g. drakebay-gpu=210,25. The second figure is '
+        + 'optional (the 10-bit factor is used without it). Used only when every CPU node is busy.',
     },
     {
       label: '10-bit factor',
@@ -92,7 +93,8 @@ const details = () => ({
       type: 'number',
       defaultValue: '1.6',
       inputUI: { type: 'text' },
-      tooltip: 'How many times longer a frame takes to score at 10 bits than at 8. 1.6 was measured on the CUDA node.',
+      tooltip: 'How many times longer a frame takes to score at 10 bits than at 8, for a node whose rate line has no 4K '
+        + '10-bit figure. 1.6 was measured on the CUDA node.',
     },
     {
       label: 'Silent-node limit seconds',
@@ -118,6 +120,7 @@ const details = () => ({
 
 const ASSUMED_FPS = 24; // only for jobs whose records carry no frame rate (other jobs in the server's lists)
 const UNIT_PIXELS = 1920 * 1080;
+const UHD_UNITS = (3840 * 2160) / UNIT_PIXELS; // a 4K frame is four 1080p frames
 
 const lower = (s) => String(s === undefined || s === null ? '' : s).trim().toLowerCase();
 
@@ -137,12 +140,13 @@ const parseRates = (text, log) => {
     if (line === '' || line.startsWith('#')) return;
     const eq = line.indexOf('=');
     const name = eq > 0 ? line.slice(0, eq).trim() : '';
-    const value = eq > 0 ? Number(line.slice(eq + 1).trim()) : NaN;
-    if (name === '' || !Number.isFinite(value) || value <= 0) {
-      log(`VMAF rate line "${line}" is not node=number - skipped`);
+    const values = eq > 0 ? line.slice(eq + 1).split(',').map((v) => Number(v.trim() || NaN)) : [];
+    if (name === '' || values.length < 1 || values.length > 2 || values.some((v) => !Number.isFinite(v) || v <= 0)) {
+      log(`VMAF rate line "${line}" is not node=fps or node=1080p8bit_fps,4K10bit_fps - skipped`);
       return;
     }
-    rates.set(lower(name), value);
+    const [rate, uhdRate] = values;
+    rates.set(lower(name), { rate, tenBitFactor: uhdRate ? rate / (uhdRate * UHD_UNITS) : null });
   });
   return rates;
 };
@@ -227,7 +231,7 @@ const stagedFileByJob = (staged) => new Map((Array.isArray(staged) ? staged : []
  * The decision, with no I/O. Returns { pick, notes }: pick is { kind: 'gpu' | 'cpu', name, tag, why } or null.
  */
 const chooseVmafNode = ({
-  nodes, queued, files, rates, work, jobId, now, silentSeconds, gpuNode, cpuNodes, queueDepth, bitDepthFactor,
+  nodes, queued, files, rates, file, jobId, now, silentSeconds, gpuNode, cpuNodes, queueDepth, bitDepthFactor,
 }) => {
   const notes = [];
   const byName = new Map(nodes.map((n) => [lower(n.name), n]));
@@ -284,17 +288,21 @@ const chooseVmafNode = ({
   const gpuRate = rates.get(gpu.key);
   if (!gpuRate) return toGpu('no VMAF rate entered for the GPU node, so completion times cannot be compared');
 
-  // Seconds a running VMAF job still needs: its ETA, else (just started, or waiting for the GPU lock) its work left.
-  const secondsLeft = (w, rate) => {
-    const eta = etaSeconds(w.ETA);
-    if (eta > 0) return eta;
-    const done = Math.min(Math.max(Number(w.percentage) || 0, 0), 100) / 100;
-    const tenBit = /10.?bit/i.test(String(w.status || ''));
-    return (workOf(files.get(jobOf(w)), bitDepthFactor, tenBit) * (1 - done)) / rate;
+  // Seconds until a node would finish this job: its running VMAF jobs (their ETA, else the work left of one just started or
+  // waiting for the GPU lock), then its waiting ones, then this one.
+  const secondsFor = (n, waitingJobs, { rate, tenBitFactor }) => {
+    const factor = tenBitFactor || bitDepthFactor;
+    const secondsLeft = (w) => {
+      const eta = etaSeconds(w.ETA);
+      if (eta > 0) return eta;
+      const done = Math.min(Math.max(Number(w.percentage) || 0, 0), 100) / 100;
+      const tenBit = /10.?bit/i.test(String(w.status || ''));
+      return (workOf(files.get(jobOf(w)), factor, tenBit) * (1 - done)) / rate;
+    };
+    return scoring(n).reduce((sum, w) => sum + secondsLeft(w), 0)
+      + waitingJobs.reduce((sum, q) => sum + workOf(q.file, factor) / rate, 0)
+      + workOf(file, factor) / rate;
   };
-  const secondsFor = (n, waitingJobs, rate) => scoring(n).reduce((sum, w) => sum + secondsLeft(w, rate), 0)
-    + waitingJobs.reduce((sum, q) => sum + workOf(q.file, bitDepthFactor) / rate, 0)
-    + work / rate;
   const gpuSeconds = secondsFor(gpu.node, gpuWaiting, gpuRate);
   notes.push(`${gpu.name} would finish this job in ${Math.round(gpuSeconds)} s`);
 
@@ -388,9 +396,8 @@ const plugin = async (args) => {
 
     const bitDepthFactor = number('bitDepthFactor', 1.6, 0.01);
     const mine = framesOf(args.inputFileObj) ? args.inputFileObj : args.originalLibraryFile;
-    const work = workOf(mine, bitDepthFactor);
     log(`this job: ${framesOf(mine) || 'unknown'} frames, ${isTenBit(mine) ? '10-bit' : '8-bit'}, `
-      + `${Math.round(work)} in 1080p 8-bit frames; now on ${here || '(unknown node)'} (${args.workerType || 'unknown worker'})`);
+      + `${Math.round(workOf(mine, 1))} frames at 1080p size; now on ${here || '(unknown node)'} (${args.workerType || 'unknown worker'})`);
 
     const [nodes, staged] = await Promise.all([
       requestJson(`${server}/api/v2/get-nodes`, undefined, timeoutMs),
@@ -405,7 +412,7 @@ const plugin = async (args) => {
       queued: readQueued(staged.body),
       files: stagedFileByJob(staged.body),
       rates,
-      work,
+      file: mine,
       bitDepthFactor,
       jobId: String((args.job && args.job.jobId) || ''),
       now: nodes.now,
