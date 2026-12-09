@@ -479,13 +479,14 @@ Several overlays are separated by `|`. Put it on the server container only; remo
   frames per second with 1, 2, 3 encodes; **blank by default, so nothing is picked until it is filled in**) and has a free GPU slot after the jobs already waiting for it. A job weighs
   frames x (width x height / 2073600) (x `bitDepthFactor` for 10-bit). The cost of a node is this job's finish time there plus the delay it causes the encodes already running or waiting there
   (from each worker's ETA). The cheapest wins; within `tieBandPercent` (10) of it the lowest Tdarr priority number wins. Pin: `requireGPU,encoder,<node>`.
-  *Route VMAF Job:* the GPU node (`gpuNode`, `naples-nvidia`) while its VMAF jobs, running plus waiting, are below `queueDepth` (5): `requireGPU,vmaf,<node>`. Otherwise the first open node of
-  `cpuNodes` (`drakebay-gpu, ojochal-gpu`), which must carry the new tag `vmaf-cpu` (one VMAF job at a time): `requireCPU,vmaf-cpu,<node>`. With all of those busy, whichever finishes the job
-  first by the `vmafRates` lines (`node=1080p 8-bit fps,4K 10-bit fps`, e.g. `drakebay-gpu=210,25`; blank by default: the GPU node then). Resolution and bit depth change scoring speed, so each job counts as frames x
+  *Route VMAF Job:* every VMAF job runs on a GPU worker (a GPU worker runs CPU scoring just as well), and every VMAF node carries the tag `vmaf` plus its own name. The GPU node (`gpuNode`, `naples-nvidia`) while its VMAF jobs, running plus waiting, are below `queueDepth` (5): `requireGPU,vmaf,<node>`. Otherwise the open nodes of
+  `cpuNodes` (`drakebay-gpu, ojochal-gpu`): healthy, with a free GPU worker and fewer VMAF jobs (running plus waiting for it) than `cpuQueueDepth` (1). Between the GPU node and those, whichever finishes the job
+  first by the `vmafRates` lines (`node=1080p 8-bit fps,4K 10-bit fps`, e.g. `drakebay-gpu=210,25`; blank by default: the GPU node then); a CPU node is picked only if it finishes first. When the GPU node is the pick but has no free GPU worker, the job is requeued
+  with `requireGPU,vmaf` and no node name, so Tdarr places it. Resolution and bit depth change scoring speed, so each job counts as frames x
   (width x height / 2073600), times the node's 10-bit factor when scored at 10 bits. That factor comes from the line's two figures (it differs: about 1.4 on CUDA, 2.1 on drakebay's CPU),
   else from `bitDepthFactor` (1.6); a running job with an ETA is taken
   at its ETA. Another job's record has no frame rate or pixel format, so its frames are duration x 24 and it counts as 10-bit when its step name, UHD size or file name says so.
-  Tested with made-up server answers and read-only calls to a live server; no requeue by these plugins has run in a real Tdarr job.
+  Tested with made-up server answers and read-only calls to a live server; the pinned requeue of both routers (a Tags: Worker Type node set to GPU for Encode, CPUorGPU for VMAF, with Required Node Tags {{{args.variables.user.routeNodeTags}}}) has run in real Tdarr jobs; the unpinned VMAF requeue has not.
 - **Compare File Duration To Video (not wired into any flow).** `compareFileDurationToVideo` is Compare File Duration Ratio with a different reference: it compares the working file's
   container duration with the *original's video stream duration*, not the original's container duration. A dropped track that runs longer than the video (a Portuguese E-AC-3 track
   2.5 minutes longer, which the pipeline removes) no longer pushes the new file below the minimum. Same three outputs and inputs as the community plugin: 1 within the limits, 2 shorter than

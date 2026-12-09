@@ -39,10 +39,11 @@
  * requeued with requireGPU,vmaf and Tdarr places it.
  *
  * It does not requeue by itself: in a real job Tdarr ignored queueTags set by a Local plugin. It records the pick in
- * args.variables.user.routeWorkerType (always GPU for a requeue) and args.variables.user.routeNodeTags (e.g. encoder,naples-local), and the
- * Tags: Worker Type node placed right after it, with Required Transcode Worker Type {{{args.variables.user.routeWorkerType}}}
- * and Required Node Tags {{{args.variables.user.routeNodeTags}}}, does the requeue (or carries on when this worker already
- * matches; "no requeue needed" is recorded as CPUorGPU with no tags).
+ * args.variables.user.routeWorkerType (always GPU for a requeue) and args.variables.user.routeNodeTags (e.g. vmaf,naples-nvidia),
+ * and a Tags: Worker Type node placed right after it does the requeue (or carries on when this worker already matches).
+ * Wire that node with Required Transcode Worker Type CPUorGPU (a fixed dropdown that cannot take a variable, and every VMAF job
+ * runs on a GPU worker anyway, so the node tags decide) and Required Node Tags {{{args.variables.user.routeNodeTags}}}.
+ * "No requeue needed" is recorded as CPUorGPU with no tags.
  *
  * Output 1: always. This plugin never fails the flow. The counts, each candidate and the pick are written to the job log.
  */
