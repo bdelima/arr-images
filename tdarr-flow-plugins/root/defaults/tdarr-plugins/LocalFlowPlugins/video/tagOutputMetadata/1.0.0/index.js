@@ -95,6 +95,16 @@ const trailHasLabel = (trail, labels) => {
   return String(trail || '').split(';').some((entry) => wanted.includes(entry.trim().split('|')[1]));
 };
 
+// The library variable qualityTier (args.userVariables.library.qualityTier), trimmed; '' when it is not set.
+const libraryQualityTier = (args) => {
+  try {
+    const value = args.userVariables && args.userVariables.library && args.userVariables.library.qualityTier;
+    return String(value === undefined || value === null ? '' : value).trim();
+  } catch (e) {
+    return '';
+  }
+};
+
 // ffmpeg's ffmetadata text: "KEY=value" lines before the first [SECTION], with \ = ; # and newline escaped by a backslash.
 const parseFfmetadata = (text) => {
   const unescape = (str) => str.replace(/\\(.)/g, '$1');
@@ -237,7 +247,8 @@ const plugin = async (args) => {
 
   const freshTags = {
     TDARR_ENCODE_PARAMS: v.tdarrEncodeParams,
-    TDARR_QUALITY_TIER: v.tdarrQualityTier,
+    // the library variable qualityTier, the same one Set Quality With Tier Offset and Run VMAF read
+    TDARR_QUALITY_TIER: libraryQualityTier(args),
     TDARR_SOURCE_CLASS: v.tdarrSourceClass,
     TDARR_PIPELINE_VERSION: args.inputs.pipelineVersion,
     TDARR_SOURCE_BPP: v.tdarrSourceBpp,
