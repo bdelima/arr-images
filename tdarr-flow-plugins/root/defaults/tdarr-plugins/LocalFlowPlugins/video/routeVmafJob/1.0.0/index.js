@@ -31,7 +31,7 @@
  * node, or anything else goes wrong) it pins nothing: a job on a GPU worker of a node tagged vmaf carries on, any other is
  * requeued with requireGPU,vmaf and Tdarr places it.
  *
- * Output 1: always. This plugin never fails the flow. The counts, each candidate and the pick are written to the job log.
+ * Output 1: continue (no requeue needed). Output 2, only with "Hand the requeue to a Tags: Requeue node" on: the job must be requeued, and the tags are in args.variables.user.routeTags for a Tags: Requeue node (Custom Queue Tags {{{args.variables.user.routeTags}}}). Tdarr was seen not to requeue after a Local plugin set queueTags, so with that switch off the plugin only sets queueTags. This plugin never fails the flow. The counts, each candidate and the pick are written to the job log.
  */
 
 const details = () => ({
@@ -112,9 +112,21 @@ const details = () => ({
       inputUI: { type: 'text' },
       tooltip: 'How long to wait for each answer from the server.',
     },
+    {
+      label: 'Hand the requeue to a Tags: Requeue node',
+      name: 'requeueViaNode',
+      type: 'boolean',
+      defaultValue: 'false',
+      inputUI: { type: 'switch' },
+      tooltip: 'Off: this plugin sets the queue tags itself and leaves by output 1. In a real job Tdarr did not requeue after a '
+        + 'Local plugin did that, so turn this on: a job that needs a requeue then leaves by output 2 with the tags in '
+        + 'args.variables.user.routeTags. Wire output 2 to a Tags: Requeue node (Use Basic Queue Tags off) whose Custom Queue '
+        + 'Tags is {{{args.variables.user.routeTags}}}, and wire the output 1 of that node to the same next plugin as output 1 here.',
+    },
   ],
   outputs: [
-    { number: 1, tooltip: 'Continue to next plugin' },
+    { number: 1, tooltip: 'Continue to next plugin (no requeue needed)' },
+    { number: 2, tooltip: 'Needs a requeue: tags are in args.variables.user.routeTags (only when Hand the requeue to a Tags: Requeue node is on)' },
   ],
 });
 
@@ -368,7 +380,15 @@ const plugin = async (args) => {
     log(`${why}: continuing on ${here || 'this node'} without a requeue`);
     return done();
   };
+  const viaNode = String(args.inputs.requeueViaNode) === 'true';
   const requeue = (tags, why) => {
+    if (viaNode) {
+      args.variables.queueTags = '';
+      args.variables.user = args.variables.user || {};
+      args.variables.user.routeTags = tags;
+      log(`${why}: leaving by output 2 with tags ${tags} for the Tags: Requeue node`);
+      return { outputFileObj: args.inputFileObj, outputNumber: 2, variables: args.variables };
+    }
     args.variables.queueTags = tags;
     log(`${why}: requeueing with tags ${tags}`);
     return done();
