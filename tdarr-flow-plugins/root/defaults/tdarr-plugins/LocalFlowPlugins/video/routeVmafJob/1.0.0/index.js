@@ -31,6 +31,12 @@
  * node, or anything else goes wrong) it pins nothing: a job on a GPU worker of a node tagged vmaf carries on, any other is
  * requeued with requireGPU,vmaf and Tdarr places it.
  *
+ * It does not requeue by itself: in a real job Tdarr ignored queueTags set by a Local plugin. It records the pick in
+ * args.variables.user.routeWorkerType (GPU or CPU) and args.variables.user.routeNodeTags (e.g. encoder,naples-local), and the
+ * Tags: Worker Type node placed right after it, with Required Transcode Worker Type {{{args.variables.user.routeWorkerType}}}
+ * and Required Node Tags {{{args.variables.user.routeNodeTags}}}, does the requeue (or carries on when this worker already
+ * matches; "no requeue needed" is recorded as CPUorGPU with no tags).
+ *
  * Output 1: always. This plugin never fails the flow. The counts, each candidate and the pick are written to the job log.
  */
 
@@ -359,18 +365,27 @@ const plugin = async (args) => {
   args.inputs = lib.loadDefaultValues(args.inputs, details);
   const log = (m) => args.jobLog(`Route VMAF Job: ${m}`);
   const done = () => ({ outputFileObj: args.inputFileObj, outputNumber: 1, variables: args.variables });
+  // Tdarr did not requeue after this Local plugin set queueTags (it did after the Community Tags: Worker Type plugin), so
+  // the pick is only recorded here, as a worker type and node tags for a Tags: Worker Type node placed right after this one.
+  const record = (workerType, nodeTags) => {
+    args.variables.queueTags = '';
+    args.variables.user = args.variables.user || {};
+    args.variables.user.routeWorkerType = workerType;
+    args.variables.user.routeNodeTags = nodeTags;
+  };
 
   const here = nodeNameOf(args);
   const myTags = String(args.nodeTags || '').split(',').map(lower);
 
   const stay = (why) => {
-    args.variables.queueTags = '';
+    record('CPUorGPU', '');
     log(`${why}: continuing on ${here || 'this node'} without a requeue`);
     return done();
   };
   const requeue = (tags, why) => {
-    args.variables.queueTags = tags;
-    log(`${why}: requeueing with tags ${tags}`);
+    const [type, ...rest] = tags.split(',');
+    record(type.replace(/^require/, ''), rest.join(','));
+    log(`${why}: the job needs ${tags}; the Tags: Worker Type node after this one requeues it`);
     return done();
   };
   // No pin: carry on if this worker can score, otherwise let Tdarr place the job.
