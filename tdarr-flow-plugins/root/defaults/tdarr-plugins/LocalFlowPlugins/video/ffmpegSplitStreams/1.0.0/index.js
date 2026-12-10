@@ -4,8 +4,14 @@
  * Reads the file ONCE and writes two Matroska files with one ffmpeg command (one input, two outputs, every stream copied):
  *
  *   1. the video-only file, which becomes the flow's working file (the Encoder works on this, never on the container);
- *   2. the audio+subs file, written to <Audio+Subs Cache Directory>/<original file name>-audiosubs.mkv, where
- *      mkvmerge Execute (mode combine) finds it later and puts the pieces back together.
+ *   2. the audio+subs file, written to <Audio+Subs Cache Directory>/<original file name>-<job id>-audiosubs.mkv, where
+ *      mkvmerge Execute (mode combine) finds it later and puts the pieces back together. Its path is stored in the Flow
+ *      Variable user.audioSubsFile, which combine mode and Clean Up Audio+Subs Cache read.
+ *
+ * Why the job id is in the name: two jobs for the same file can be alive at once (Tdarr starts a new job for a file whose
+ * job it lost, while the old job is still running somewhere). With the file name alone they shared one audio+subs file,
+ * and the cleanup of one deleted the file the other was about to combine (job pWK9dQK, 2026-12-09). Without a job id
+ * (args.job.jobId missing) the name is <original file name>-audiosubs.mkv, as before.
  *
  * Why one command: a large remux on a hard drive takes minutes to read, and two separate passes (what the two
  * mkvmerge Execute modes audioSubs and video did) read the whole file twice. mkvmerge cannot write two outputs from
@@ -62,8 +68,9 @@ const details = () => ({
       type: 'string',
       defaultValue: '/temp/.tdarr-remux-cache',
       inputUI: { type: 'text' },
-      tooltip: 'The audio+subs file is written to <this directory>/<original file name without extension>'
-        + '-audiosubs.mkv. mkvmerge Execute (combine) reads it from the same place.',
+      tooltip: 'The audio+subs file is written to <this directory>/<original file name without extension>-<job id>'
+        + '-audiosubs.mkv, and its path is stored in the Flow Variable user.audioSubsFile, where mkvmerge Execute '
+        + '(combine) and Clean Up Audio+Subs Cache find it.',
     },
     {
       label: 'Default Flags',
@@ -165,6 +172,12 @@ const dtsFrameRate = (...streams) => {
 // stream (N, counted from 0) minus DTS_LAG_FRAMES, in frames of 1/fps seconds converted to the stream's time base (TB)
 const dtsRepairFilter = (fps) => `setts=pts=PTS:dts=(N-${DTS_LAG_FRAMES})/(${fps}*TB)`;
 
+// "-<job id>" for the audio+subs file name, '' when the job id is not known. Only letters, digits, - and _ are kept.
+const audioSubsJobTag = (args) => {
+  const id = String((args && args.job && args.job.jobId) || '').replace(/[^A-Za-z0-9_-]/g, '');
+  return id === '' ? '' : `-${id}`;
+};
+
 const plugin = async (args) => {
   const lib = require('../../../../../methods/lib')();
   args.inputs = lib.loadDefaultValues(args.inputs, details);
@@ -215,9 +228,10 @@ const plugin = async (args) => {
   const outDir = getPluginWorkDir(args);
   const videoOut = `${outDir}/${getFileName(workingFile)}.mkv`;
   const cacheDir = String(args.inputs.audioSubsDir);
-  const audioSubsOut = path.join(cacheDir, `${nameBase}-audiosubs.mkv`);
+  const jobTag = audioSubsJobTag(args);
+  const audioSubsOut = path.join(cacheDir, `${nameBase}${jobTag}-audiosubs.mkv`);
   // written under another name and renamed when ffmpeg is done, so combine mode never finds a half-written file
-  const audioSubsTmp = path.join(cacheDir, `${nameBase}-audiosubs.partial.mkv`);
+  const audioSubsTmp = path.join(cacheDir, `${nameBase}${jobTag}-audiosubs.partial.mkv`);
   fs.mkdirSync(cacheDir, { recursive: true });
 
   // mov_text (MP4 timed text) cannot be copied into Matroska; convert those to SRT text
@@ -389,6 +403,7 @@ const plugin = async (args) => {
   args.variables = args.variables || {};
   if (!args.variables.user) args.variables.user = {};
   args.variables.user.videoOnlySource = videoOut;
+  args.variables.user.audioSubsFile = audioSubsOut;
   args.variables.user.h264SeiOverread = seiOverreads;
   if (seiOverreads > 0) {
     args.jobLog(`Split Streams (ffmpeg): ffmpeg gave ${seiOverreads} "SEI type N overread" warning(s) while copying the video `
@@ -399,5 +414,5 @@ const plugin = async (args) => {
 };
 
 module.exports = {
-  details, plugin, createCounter, parseRate, dtsFrameRate, dtsRepairFilter, VIDEO_DTS_WARNING, SEI_OVERREAD,
+  details, plugin, audioSubsJobTag, createCounter, parseRate, dtsFrameRate, dtsRepairFilter, VIDEO_DTS_WARNING, SEI_OVERREAD,
 };
