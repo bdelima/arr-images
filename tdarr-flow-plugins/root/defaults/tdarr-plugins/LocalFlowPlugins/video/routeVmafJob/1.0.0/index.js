@@ -315,6 +315,52 @@ const reservations = ({ fs, path, dir, jobId, file, here, now, live, log }) => {
   return { claim, dropMine };
 };
 
+// Read-only. What the server's lists say about THIS job right now: its staged records and the workers holding it. A job
+// that is queued or running twice shows up here as more than one worker, or a record besides the one this run came
+// from. It never changes the routing; a problem is only logged.
+const describeJobState = ({
+  nodesBody, stagedBody, jobId, filePath,
+}) => {
+  const lines = [];
+  const short = (v) => String(v).replace(/\s+/g, ' ').slice(0, 60);
+  const staged = Array.isArray(stagedBody) ? stagedBody : [];
+  const mine = staged.filter((r) => r && ((jobId !== '' && String((r.job || {}).jobId || '') === jobId)
+    || (filePath !== '' && String((r.originalLibraryFile || {})._id || '') === filePath)));
+  lines.push(`staged records for this job: ${mine.length}`);
+  mine.forEach((r, i) => {
+    const facts = Object.keys(r)
+      .filter((k) => ['string', 'number', 'boolean'].includes(typeof r[k]))
+      .map((k) => `${k}=${short(r[k])}`);
+    lines.push(`staged record ${i + 1}: jobId=${short((r.job || {}).jobId || '')}; ${facts.join('; ').slice(0, 400)}`);
+  });
+  const holding = [];
+  Object.values(nodesBody || {}).forEach((n) => {
+    Object.entries((n && n.workers) || {}).forEach(([id, w]) => {
+      if (jobId !== '' && JSON.stringify(w || {}).includes(jobId)) {
+        holding.push(`${short((n || {}).nodeName || '?')}/${short(id)} (${short((w || {}).workerType || '?')}`
+          + `${(w || {}).idle === true ? ', idle' : ''})`);
+      }
+    });
+  });
+  lines.push(`workers holding this job: ${holding.length}${holding.length > 0 ? ` - ${holding.join('; ')}` : ''}`);
+  return lines;
+};
+
+// The lines for the job log: the node's own clock (the job log's timestamps for a remote node can be late), where this
+// run is, the flow's queue tags and the last step trail entry, then describeJobState.
+const queueStateLines = (args, nodesBody, stagedBody) => {
+  const jobId = String((args.job && args.job.jobId) || '');
+  const filePath = String((args.originalLibraryFile && args.originalLibraryFile._id) || '');
+  const trail = String((args.variables && args.variables.user && args.variables.user.tdarrTrail) || '');
+  return [
+    `node clock ${new Date().toISOString()}; job ${jobId || 'unknown'}; flow queueTags "${(args.variables || {}).queueTags || ''}"; `
+    + `last trail entry "${trail.split(';').filter((e) => e.trim() !== '').pop() || 'none'}"`,
+    ...describeJobState({
+      nodesBody, stagedBody, jobId, filePath,
+    }),
+  ];
+};
+
 // One JSON request with an overall deadline. Resolves { body, status, ms, now } (now: the server's clock).
 const requestJson = (url, body, timeoutMs) => new Promise((resolve, reject) => {
   const target = new URL(url);
@@ -408,6 +454,12 @@ const plugin = async (args) => {
     log(`server answered: get-nodes HTTP ${nodes.status}, ${list.length} nodes, ${nodes.ms} ms; `
       + `staged jobs HTTP ${staged.status}, ${staged.ms} ms`);
 
+    try {
+      queueStateLines(args, nodes.body, staged.body).forEach((l) => log(`queue state: ${l}`));
+    } catch (e) {
+      log(`queue state: could not read the lists for this job (${e && e.message ? e.message : e})`);
+    }
+
     const jobId = String((args.job && args.job.jobId) || '');
     const resDir = String(args.inputs.reservationDir === undefined || args.inputs.reservationDir === null ? '' : args.inputs.reservationDir).trim();
     const res = resDir === '' ? null : reservations({
@@ -447,4 +499,5 @@ const plugin = async (args) => {
 
 module.exports = {
   details, plugin, framesOf, isTenBit, readNodes, readQueued, isCpuEligible, chooseVmafNode, liveJobIds, reservations,
+  queueStateLines, describeJobState,
 };
