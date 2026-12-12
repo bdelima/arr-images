@@ -18,9 +18,17 @@
  *   all       Every stream that is not removed, in one file.
  *   audioSubs Every audio and subtitle stream that is not removed. No video.
  *   video     Only the first video track. No audio, subtitles or attachments.
- *   combine   The working file (video, usually the encoder output) plus the audio+subs file made earlier by the
- *             audioSubs mode and copied to the cache directory. The video comes from the working file, audio and
- *             subtitles from the other file.
+ *   combine   The working file (video, usually the encoder output) plus the audio+subs file that Split Streams
+ *             (ffmpeg) wrote into the cache directory. The video comes from the working file, audio and subtitles from
+ *             the other file. The audio+subs file is the one named in the Flow Variable user.audioSubsFile; a job
+ *             that has no such variable (split before 0.27.0) uses <cache directory>/<original file name>-audiosubs.mkv.
+ *
+ * Combine run twice (output 2). Tdarr can run one job on two workers at once (job pWK9dQK, 2026-12-09: a second
+ * worker ran the combine after the first had finished the job and the audio+subs file was gone, and sent the job to
+ * Require Review). Clean Up Audio+Subs Cache, after Replace Original File, leaves a note (<audio+subs file>.done)
+ * when it deletes the file. When combine finds no audio+subs file but that note, written by this same job, the job
+ * is already done: nothing is merged and the plugin goes to output 2, with the replaced file as the working file.
+ * Leave output 2 unconnected, so this copy of the job ends there. With no file and no note it fails, as before.
  *
  * Every output has the title and the global tags removed (mkvmerge --title "" --no-global-tags).
  * Attachments (fonts, cover images) are removed unless the command keeps all of them.
@@ -72,7 +80,8 @@ const details = () => ({
       type: 'string',
       defaultValue: '/temp/.tdarr-remux-cache',
       inputUI: { type: 'text' },
-      tooltip: 'Combine mode reads <this directory>/<original file name without extension>-audiosubs.mkv.',
+      tooltip: 'Combine mode reads the file in the Flow Variable user.audioSubsFile (set by Split Streams). Only for a '
+        + 'job without it: <this directory>/<original file name without extension>-audiosubs.mkv.',
     },
     {
       label: 'mkvmerge Path',
@@ -86,6 +95,11 @@ const details = () => ({
   ],
   outputs: [
     { number: 1, tooltip: 'Continue to next plugin' },
+    {
+      number: 2,
+      tooltip: 'Combine only: this job already finished (its audio+subs file was cleaned up after Replace Original File) '
+        + 'and this is a second run of it. Nothing was merged. Leave unconnected to end the flow here.',
+    },
   ],
 });
 
@@ -184,6 +198,22 @@ const mapTracks = (cmdStreams, identified) => {
     out[t.plan] = planned.map((s, i) => ({ stream: s, track: tracks[i] }));
   });
   return out;
+};
+
+// The audio+subs file of this job: the Flow Variable Split Streams sets, else the name used before 0.27.0.
+const audioSubsPath = (args, dir, nameBase) => {
+  const v = args.variables && args.variables.user && args.variables.user.audioSubsFile;
+  return v ? String(v) : require('path').join(String(dir), `${nameBase}-audiosubs.mkv`);
+};
+
+// The note Clean Up Audio+Subs Cache leaves where it deleted the audio+subs file, or null.
+const readDoneNote = (fs, audioSubsFile) => {
+  try {
+    const note = JSON.parse(fs.readFileSync(`${audioSubsFile}.done`, 'utf8'));
+    return note && typeof note === 'object' ? note : null;
+  } catch (e) {
+    return null;
+  }
 };
 
 const trackArgs = (flag, noFlag, ids) => (ids.length > 0 ? [flag, ids.join(',')] : [noFlag]);
@@ -294,8 +324,17 @@ const plugin = async (args) => {
   const spawnArgs = ['-o', outputFilePath, '--no-global-tags', '--title', ''];
 
   if (mode === 'combine') {
-    const audioSubsFile = path.join(String(args.inputs.audioSubsDir), `${nameBase}-audiosubs.mkv`);
+    const audioSubsFile = audioSubsPath(args, args.inputs.audioSubsDir, nameBase);
     if (!fs.existsSync(audioSubsFile)) {
+      const note = readDoneNote(fs, audioSubsFile);
+      const jobId = String((args.job && args.job.jobId) || '');
+      if (note && jobId !== '' && String(note.jobId || '') === jobId) {
+        const replaced = note.file && fs.existsSync(String(note.file)) ? String(note.file) : originalFile;
+        args.jobLog(`mkvmerge Execute (combine): ${audioSubsFile} was cleaned up at ${note.at || '?'} by ${note.by || '?'} `
+          + `after this job (${jobId}) had replaced the original file, so this is a second run of a `
+          + `finished job. Nothing to merge; ending on output 2 with ${replaced} as the working file`);
+        return { outputFileObj: { _id: replaced }, outputNumber: 2, variables: args.variables };
+      }
       throw new Error(`mkvmerge Execute: the audio+subs file ${audioSubsFile} does not exist`);
     }
     spawnArgs.push('--no-audio', '--no-subtitles', '--no-attachments', workingFile, '--no-video', audioSubsFile);
@@ -429,4 +468,4 @@ const plugin = async (args) => {
   return { outputFileObj: { _id: outputFilePath }, outputNumber: 1, variables: args.variables };
 };
 
-module.exports = { details, plugin };
+module.exports = { details, plugin, audioSubsPath, readDoneNote };
