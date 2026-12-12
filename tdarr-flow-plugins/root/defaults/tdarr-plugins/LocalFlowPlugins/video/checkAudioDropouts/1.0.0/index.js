@@ -12,6 +12,13 @@
  * A scan that cannot be made (no ffmpeg, no audio stream tagged with an accepted language, ffmpeg failing or timing out,
  * a bad input value) fails the job; it never leaves through output 1.
  *
+ * Which file is scanned (File To Scan). working (the default): the flow's working file, as before. audioSubs: the audio+subs
+ * file that Split Streams (ffmpeg) wrote into the remux cache, whose path is in the Flow Variable user.audioSubsFile. Put the
+ * step after Split Streams and choose audioSubs, and the scan reads that small cache file instead of the original, which may
+ * sit on a hard drive that Split Streams has just read once. The working file is not touched either way, and the flow carries
+ * on with it. With audioSubs a missing variable or file fails the job (the step is before Split Streams, or the file was
+ * removed); the probe data Tdarr holds describes the working file, so it is not used as a stand-in for the audio+subs file.
+ *
  * Which stream is scanned: the audio streams tagged with an accepted language (default eng, the same exact match as Require
  * English Audio and the "Remove non-english audio" step); among them the one flagged default, or the first of them when none
  * is flagged. The job log lists every audio stream and says which one was chosen and why. The streams are read from the file
@@ -52,6 +59,16 @@ const details = () => ({
   sidebarPosition: -1,
   icon: '',
   inputs: [
+    {
+      label: 'File To Scan',
+      name: 'source',
+      type: 'string',
+      defaultValue: 'working',
+      inputUI: { type: 'dropdown', options: ['working', 'audioSubs'] },
+      tooltip: 'working: the file the flow is on now. audioSubs: the audio+subs file Split Streams (ffmpeg) wrote into the '
+        + 'remux cache (Flow Variable user.audioSubsFile), so this step has to come after Split Streams. The flow carries on '
+        + 'with the working file either way.',
+    },
     {
       label: 'Accepted Audio Languages',
       name: 'languages',
@@ -417,18 +434,29 @@ const plugin = async (args) => {
   if (!(minEdgeStep >= 0 && minEdgeStep <= 2)) fail(`Minimum Edge Step "${args.inputs.minEdgeStep}" is not a number from 0 to 2`);
   if (!Number.isInteger(maxLoggedSpots) || maxLoggedSpots < 1 || maxLoggedSpots > 5000) fail(`Spots To List "${args.inputs.maxLoggedSpots}" is not a whole number from 1 to 5000`);
 
-  const file = args.inputFileObj && args.inputFileObj._id;
-  if (!file || !fs.existsSync(file)) fail(`the working file ${file} does not exist on this node`);
+  const source = String(args.inputs.source === undefined || args.inputs.source === null ? 'working' : args.inputs.source).trim();
+  if (source !== 'working' && source !== 'audioSubs') fail(`File To Scan "${args.inputs.source}" is not working or audioSubs`);
+  let file;
+  if (source === 'audioSubs') {
+    file = args.variables && args.variables.user && args.variables.user.audioSubsFile;
+    if (!file) fail('File To Scan is audioSubs, but the Flow Variable user.audioSubsFile is empty: Split Streams (ffmpeg) has not run before this step');
+    if (!fs.existsSync(file)) fail(`the audio+subs file ${file} does not exist on this node`);
+  } else {
+    file = args.inputFileObj && args.inputFileObj._id;
+    if (!file || !fs.existsSync(file)) fail(`the working file ${file} does not exist on this node`);
+  }
   if (!args.ffmpegPath) fail('Tdarr gave the plugin no ffmpeg path');
+  log(`scanning the ${source === 'audioSubs' ? 'audio+subs file' : 'working file'} ${file}`);
 
-  // The audio streams: from the file itself, from the probe data Tdarr holds when ffprobe cannot be run.
+  // The audio streams: from the file itself, from the probe data Tdarr holds when ffprobe cannot be run (working file only:
+  // that data describes the working file).
   let audio;
   const probed = await probeAudioStreams({ tdarrFfmpegPath: args.ffmpegPath, file, timeoutMs: 5 * 60 * 1000 });
   if (probed.streams) {
     audio = probed.streams;
   } else {
-    const held = args.inputFileObj.ffProbeData && args.inputFileObj.ffProbeData.streams;
-    if (!Array.isArray(held)) fail(`could not read the audio streams of ${file} (ffprobe: ${probed.error}; no probe data held either)`);
+    const held = source === 'working' && args.inputFileObj.ffProbeData && args.inputFileObj.ffProbeData.streams;
+    if (!Array.isArray(held)) fail(`could not read the audio streams of ${file} (ffprobe: ${probed.error}; ${source === 'working' ? 'no probe data held either' : 'the probe data Tdarr holds describes the working file, not this one'})`);
     log(`warning: ffprobe could not be run (${probed.error}); using the probe data Tdarr holds for the file`);
     audio = held.filter((s) => s.codec_type === 'audio');
   }
