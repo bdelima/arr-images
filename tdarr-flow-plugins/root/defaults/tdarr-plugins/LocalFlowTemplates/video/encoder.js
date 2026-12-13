@@ -22,6 +22,7 @@
 // Synced to Bob's live "Encoder (v16)" on 2026-11-20 (the version is stamped on at build, so the name here stays plain; the Controller was not part of this sync). Compared with the previous template (44 nodes and 62 edges before and after): the file size check now runs right after Execute (encode), before the VMAF scoring. The new Compare File Size To Source node IKvxCVZdn (default inputs: the video-only source, 100%) takes the place of the old edge from Execute (encode) to Route to VMAF node: its output 1 goes to Route to VMAF node and its output 2 to Mark step: Restored original, so an encode that is not smaller than the video-only source is replaced before any VMAF run. The old size check after the VMAF scoring (p2Dk_Y6nL) is gone: a passing Run VMAF Quality Check (output 1) goes straight to Mark step: encode done, and a failing one (output 2) still goes to Compare File Size To Source Jdn7-QrUv, which now has Maximum size (% of reference) = 85 (output 1, smaller than 85% of the video-only source, goes to Route to same encoder; output 2 to Mark step: Restored original). Route to VMAF node asks for a GPU worker (was CPU or GPU). Run VMAF Quality Check settings: the 1080p 10-bit node is 80/90/95 (frame, p1, mean; was 70/85 with no mean) and, like the 1080p 8-bit node, has the tier lines better=92,70,85 / balanced=90,65,80 / smallest=88,60,75 (were 92,75,88 / 90,70,80 / 88,60,75); the 4K 8-bit node is 77/85/95 (was 80/85, no mean) and the 4K 10-bit node 77/90/95 (was 80/85, no mean). The Restore original file to Route to same encoder edge has a new id only. Node positions are the owner's own arrangement again.
 // Synced to Bob's live "Encoder (v1)" on 2026-12-04 (the version is stamped on at build, so the name here stays plain). Compared with the previous template: 46 nodes and 63 edges (were 44 and 62). New: On Flow Error (bveTa6vxh) leading to Require Review (Zu8DnQgQF). The two older Require Review nodes (nEHxHExS_, aGAurGL9m) are switched off (fpEnabled false). Set Quality Tier Offset now reads better=+1, balanced=+2, smaller=+3, smallest=+4 (was best=0, better=+1, balanced=+2, smallest=+4). The four Run VMAF Quality Check nodes carry the same thresholds: minimum mean 95, minimum frame score 75, minimum p1 88 and the tier list better=92,75,85, balanced=90,65,80, smaller=88,60,75, smallest=85,50,70 (before, the nodes had a minimum frame score of 80 or 77, a minimum p1 of 90 or 85 and shorter tier lists without smaller). No node positions changed.
 // Synced to Bob's live "Encoder (v1)" on 2026-12-09 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-04 template: 50 nodes and 67 edges (were 46 and 63). The three Tags: Worker Type nodes that routed to the <30fps encoder nodes, the >30fps encoder nodes and the VMAF node (-RGSfdo8K, tHF4vUCsM, v27whxM07) are replaced by the router plugins. Route <30 fps Encode Job (0lYRqbqCD, routeEncodeJob, capacityCurves naples-local=673,830,1076,851 / ojochal-gpu=573,790,1025,810 / drakebay-gpu=310,333) and Route >30fps Encode Job (8n3funG86, the same without drakebay-gpu) each lead to a Tags: Worker Type (POP_0tvZA, kKyq8TL6K; GPU worker, node tags from the Flow Variable routeNodeTags) and from there to the encode-start Mark step. Route VMAF Job (fU-VZCTyu, routeVmafJob, vmafRates naples-nvidia=480,85 / drakebay-gpu=200,25 / ojochal-gpu=170,20) follows Compare File Size To Source output 1 and leads to Tags: Worker Type (Cj16_7NPm), then Mark Step: on vmaf node. New: Custom Arguments (0zgPzeKXP, -fps_mode passthrough) between Tag Encode Settings and Execute (encode). Mark step labels: converter-encode-start is now encoder-encode-start (standard fps) and encoder-highfps-encode-start (high fps), converter-encode-done is now encoder-encode-done, vmaf-node is now encoder-vmaf-node; encoder-quality-bypass is unchanged. The two Go to muxer flow nodes are named muxer instead of validator. Four node positions moved (Entry from Controller Flow, Check Video Framerate, Execute (encode), the standard fps Mark step).
+// Wired 2026-12-12: the three Set Video Encoder nodes (<30fps VAAPI Encoder, <30fps QSV Encoder, Set >30fps Video Encoder) are now the local plugin Set Video Encoder (CPU Decode List), setVideoEncoderCpuDecode, with every setting as before and CPU Decode Codecs = mpeg4, so XviD/DivX (ffprobe codec mpeg4) is decoded on the CPU and uploaded to the GPU with hwupload on VAAPI; any other file gets the same command as the Community node. Reason: job kyHtInq (27 Dresses), where the Arc A380 could not hardware-decode mpeg4 profile 15. Nodes and edges are otherwise as in the live "Encoder (v2)"; two node positions (Route to same encoder 9T5SjM7Q6 and Set Working File g8_qHXA8W, x 720 -> 708) follow the live flow. The QSV node with CPU-decoded frames and the VAAPI command through this plugin were not run on hardware.
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
 const details = () => ({
@@ -131,8 +132,8 @@ const details = () => ({
       },
       {
         "name": "<30fps VAAPI Encoder",
-        "sourceRepo": "Community",
-        "pluginName": "ffmpegCommandSetVideoEncoder",
+        "sourceRepo": "Local",
+        "pluginName": "setVideoEncoderCpuDecode",
         "version": "1.0.0",
         "inputsDB": {
           "outputCodec": "hevc",
@@ -143,6 +144,7 @@ const details = () => ({
           "hardwareEncoding": "true",
           "hardwareType": "vaapi",
           "hardwareDecoding": "true",
+          "cpuDecodeCodecs": "mpeg4",
           "forceEncoding": "true"
         },
         "fpEnabled": true,
@@ -243,8 +245,8 @@ const details = () => ({
       },
       {
         "name": "<30fps QSV Encoder",
-        "sourceRepo": "Community",
-        "pluginName": "ffmpegCommandSetVideoEncoder",
+        "sourceRepo": "Local",
+        "pluginName": "setVideoEncoderCpuDecode",
         "version": "1.0.0",
         "inputsDB": {
           "outputCodec": "hevc",
@@ -255,6 +257,7 @@ const details = () => ({
           "hardwareEncoding": "true",
           "hardwareType": "qsv",
           "hardwareDecoding": "true",
+          "cpuDecodeCodecs": "mpeg4",
           "forceEncoding": "true"
         },
         "fpEnabled": true,
@@ -281,8 +284,8 @@ const details = () => ({
       },
       {
         "name": "Set >30fps Video Encoder",
-        "sourceRepo": "Community",
-        "pluginName": "ffmpegCommandSetVideoEncoder",
+        "sourceRepo": "Local",
+        "pluginName": "setVideoEncoderCpuDecode",
         "version": "1.0.0",
         "inputsDB": {
           "outputCodec": "hevc",
@@ -293,6 +296,7 @@ const details = () => ({
           "hardwareEncoding": "true",
           "hardwareType": "vaapi",
           "hardwareDecoding": "true",
+          "cpuDecodeCodecs": "mpeg4",
           "forceEncoding": "true"
         },
         "fpEnabled": true,
@@ -577,7 +581,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "9T5SjM7Q6",
         "position": {
-          "x": 720,
+          "x": 708,
           "y": 288
         }
       },
@@ -605,7 +609,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "g8_qHXA8W",
         "position": {
-          "x": 720,
+          "x": 708,
           "y": 324
         }
       },

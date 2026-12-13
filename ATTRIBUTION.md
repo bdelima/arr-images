@@ -146,3 +146,7 @@ binaries are bundled, so the statement under "Tdarr" above stays true. The image
 `BUILD-INFO` with the version, revision and a checksum per file in `/usr/share/doc/tdarr-flow-plugins/`. Whether any single
 file counts as derived from Tdarr_Plugins is for the author to judge; the whole repository is GPL-3.0, which covers either answer.
 
+One plugin is a modified copy and not only modeled on a stock one: `setVideoEncoderCpuDecode` is derived from the Community plugin
+`ffmpegCommandSetVideoEncoder` 1.0.0 in [HaveAGitGat/Tdarr_Plugins](https://github.com/HaveAGitGat/Tdarr_Plugins) (commit `a4968bf`,
+GPL-3.0, checked against that repository's `LICENSE` at that commit). It keeps that plugin's inputs and its encoder, preset and
+quality logic, and adds a list of codecs that are decoded on the CPU. The copy is GPL-3.0 like the rest of this repository.
