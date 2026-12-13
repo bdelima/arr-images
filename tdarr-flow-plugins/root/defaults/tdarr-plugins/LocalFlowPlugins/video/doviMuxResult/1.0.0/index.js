@@ -11,8 +11,10 @@
  *
  * Runs mkvmerge on the injected raw stream: the frame timestamps come from user.injTimestamps (the encode's), and the
  * colour values a raw stream cannot carry (matrix, range, transfer, primaries, mastering display, MaxCLL/MaxFALL) from
- * the encode's own probe data. Writes <name>-injected.mkv next to the working file (user.injOutput); it becomes the
- * working file. mkvmerge exit code 1 (warnings) is accepted.
+ * the encode's own probe data. Writes the MKV (user.injOutput) with the working file's own name, in an "inject" folder
+ * inside the working file's folder, and it becomes the working file. The name matters: Tdarr names the file that
+ * replaces the original after the working file, so a suffix such as "-injected" would end up in the library.
+ * mkvmerge exit code 1 (warnings) is accepted.
  *
  * Output 1: always (a failed mux throws).
  */
@@ -237,7 +239,15 @@ const plugin = async (args) => {
       colour.push('--max-content-light', `0:${Number(cl.max_content)}`, '--max-frame-light', `0:${Number(cl.max_average)}`);
     }
   }
-  const out = h.path.join(h.path.dirname(h.workingFile()), `${h.keyOf(h.workingFile())}-injected.mkv`);
+  // Same file name as the working file (without its extension, plus .mkv), in a folder of its own so it cannot overwrite
+  // the working file mkvmerge reads from. The folder is inside the job's cache folder, which Tdarr removes with the job.
+  const folder = h.path.join(h.path.dirname(h.workingFile()), 'inject');
+  const out = h.path.join(folder, `${h.path.parse(h.workingFile()).name}.mkv`);
+  try {
+    h.fs.mkdirSync(folder, { recursive: true });
+  } catch (e) {
+    h.fail(`cannot create ${folder}: ${e.message}`);
+  }
   user.injOutput = out;
   const r = await h.run('mkvmerge', ['-o', out, ...colour, '--timestamps', `0:${tsFile}`, current], false, { mkvmerge: true });
   if (r.code > 1 || r.code === -1) h.fail(`mkvmerge failed (exit ${r.code}): ${h.tail(r.text)}`);
