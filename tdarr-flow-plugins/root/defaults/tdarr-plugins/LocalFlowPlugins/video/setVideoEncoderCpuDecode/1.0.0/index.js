@@ -1,0 +1,397 @@
+/**
+ * Set Video Encoder (CPU Decode List) — Local Flow Plugin
+ *
+ * A copy of Tdarr's Community plugin "Set Video Encoder" (ffmpegCommandSetVideoEncoder 1.0.0, HaveAGitGat/Tdarr_Plugins at
+ * commit a4968bf, GPL-3.0, see ATTRIBUTION.md) with one addition: the input "CPU Decode Codecs", a list of source video codecs
+ * that are always decoded on the CPU.
+ *
+ * Why. Hardware decoding is all or nothing in the Community plugin. A GPU that cannot decode a codec makes the whole encode
+ * fail: the Arc A380 on naples-local cannot decode MPEG-4 Part 2 (XviD / DivX), so `-hwaccel vaapi` stops with "No support
+ * for codec mpeg4 profile 15" and "Failed setup for format vaapi: hwaccel initialisation returned error" (job kyHtInq,
+ * 27 Dresses). Turning Hardware Decoding off in the Community plugin does not help either: for VAAPI the plugin never adds
+ * the `hwupload` filter that a software-decoded stream needs to reach `hevc_vaapi` (it only uses it in its encoder test), so
+ * ffmpeg stops with "Impossible to convert between the formats supported by the filter 'Parsed_null_0' and the filter
+ * 'auto_scale_0'".
+ *
+ * What it does for a file whose video codec (ffprobe's codec_name, case does not matter) is on the list, when that video
+ * stream is going to be encoded:
+ *   - the hardware decoding input flags (-hwaccel, -hwaccel_device, -hwaccel_output_format) are left out, so ffmpeg decodes on
+ *     the CPU, whatever the Hardware Decoding input says;
+ *   - with a VAAPI encoder, the frames are uploaded to the GPU: the plugin adds `-init_hw_device vaapi=va:<device>
+ *     -filter_hw_device va` to the input arguments (once, with the same render device the encoder test picked) and
+ *     `-filter:v:{outputTypeIndex} format=nv12,hwupload` to the stream. This is the command that was tested on naples-local on the
+ *     real XviD file (60 s, exit 0, 447 fps). Other encoders (QSV, NVENC, AMF ...) take CPU frames as they are, so they get no
+ *     extra arguments; that is expected but was not tested here;
+ *   - the job log says which stream took this path.
+ *
+ * Everything else is as in the Community plugin, argument for argument: a file whose codec is not on the list (or an empty
+ * list) gets exactly the command the Community plugin writes, and writes nothing extra to the job log. The inputs have the same
+ * names and defaults, so the settings of a Community "Set Video Encoder" node can be copied across. Set Quality With Node
+ * Offset, Tag Encode Settings and Custom Arguments work after this plugin as they do after the Community one.
+ *
+ * If the list matches and an earlier node already put `-init_hw_device` into the input arguments (for example Custom
+ * Arguments), the plugin leaves it alone and does not add its own `-init_hw_device` / `-filter_hw_device`; the job log says so.
+ *
+ * Needs Tdarr's FlowHelpers/1.0.0/hardwareUtils (getEncoder), which the Community plugin uses as well.
+ * Output 1: always.
+ */
+
+const details = () => ({
+  name: 'Set Video Encoder (CPU Decode List)',
+  description: 'Set the video encoder for all streams, like Set Video Encoder, but source codecs on the "CPU Decode Codecs" '
+    + 'list (for example mpeg4 = XviD/DivX) are decoded on the CPU instead of the GPU, with the upload step a VAAPI '
+    + 'encoder needs. Files whose codec is not on the list get exactly the Set Video Encoder command.',
+  style: {
+    borderColor: '#6efefc',
+  },
+  tags: 'video',
+  isStartPlugin: false,
+  pType: '',
+  requiresVersion: '2.11.01',
+  sidebarPosition: -1,
+  icon: '',
+  inputs: [
+    {
+      label: 'Output Codec',
+      name: 'outputCodec',
+      type: 'string',
+      defaultValue: 'hevc',
+      inputUI: {
+        type: 'dropdown',
+        options: [
+          'hevc',
+          'h264',
+          'av1',
+        ],
+      },
+      tooltip: 'Specify codec of the output file',
+    },
+    {
+      label: 'Enable FFmpeg Preset',
+      name: 'ffmpegPresetEnabled',
+      type: 'boolean',
+      defaultValue: 'true',
+      inputUI: {
+        type: 'switch',
+      },
+      tooltip: 'Specify whether to use an FFmpeg preset',
+    },
+    {
+      label: 'FFmpeg Preset',
+      name: 'ffmpegPreset',
+      type: 'string',
+      defaultValue: 'fast',
+      inputUI: {
+        type: 'dropdown',
+        options: [
+          'veryslow',
+          'slower',
+          'slow',
+          'medium',
+          'fast',
+          'faster',
+          'veryfast',
+          'superfast',
+          'ultrafast',
+        ],
+        displayConditions: {
+          logic: 'AND',
+          sets: [
+            {
+              logic: 'AND',
+              inputs: [
+                {
+                  name: 'ffmpegPresetEnabled',
+                  value: 'true',
+                  condition: '===',
+                },
+              ],
+            },
+          ],
+        },
+      },
+      tooltip: 'FFmpeg preset. Auto-converts for GPU encoders: NVENC uses p1-p7,'
+        + ' AMF uses quality/balanced/speed, QSV uses CPU names directly.'
+        + ' Ignored for VAAPI/rkmpp/videotoolbox.',
+    },
+    {
+      label: 'Enable FFmpeg Quality',
+      name: 'ffmpegQualityEnabled',
+      type: 'boolean',
+      defaultValue: 'true',
+      inputUI: {
+        type: 'switch',
+      },
+      tooltip: 'Specify whether to set crf (or qp for GPU encoding)',
+    },
+    {
+      label: 'FFmpeg Quality',
+      name: 'ffmpegQuality',
+      type: 'number',
+      defaultValue: '25',
+      inputUI: {
+        type: 'text',
+        displayConditions: {
+          logic: 'AND',
+          sets: [
+            {
+              logic: 'AND',
+              inputs: [
+                {
+                  name: 'ffmpegQualityEnabled',
+                  value: 'true',
+                  condition: '===',
+                },
+              ],
+            },
+          ],
+        },
+      },
+      tooltip: 'Specify ffmpeg quality crf (or qp for GPU encoding)',
+    },
+    {
+      label: 'Hardware Encoding',
+      name: 'hardwareEncoding',
+      type: 'boolean',
+      defaultValue: 'true',
+      inputUI: {
+        type: 'switch',
+      },
+      tooltip: 'Specify whether to use hardware encoding if available',
+    },
+    {
+      label: 'Hardware Type',
+      name: 'hardwareType',
+      type: 'string',
+      defaultValue: 'auto',
+      inputUI: {
+        type: 'dropdown',
+        options: [
+          'auto',
+          'nvenc',
+          'rkmpp',
+          'qsv',
+          'vaapi',
+          'videotoolbox',
+        ],
+      },
+      tooltip: 'Specify codec of the output file',
+    },
+    {
+      label: 'Hardware Decoding',
+      name: 'hardwareDecoding',
+      type: 'boolean',
+      defaultValue: 'true',
+      inputUI: {
+        type: 'switch',
+      },
+      tooltip: 'Specify whether to use hardware decoding if available. Codecs on the CPU Decode Codecs list are decoded '
+        + 'on the CPU whatever this says.',
+    },
+    {
+      label: 'CPU Decode Codecs',
+      name: 'cpuDecodeCodecs',
+      type: 'string',
+      defaultValue: 'mpeg4',
+      inputUI: {
+        type: 'text',
+      },
+      tooltip: 'Source video codecs (ffprobe codec_name, for example mpeg4 for XviD/DivX) that are always decoded on the '
+        + 'CPU. Separate them with commas or spaces; case does not matter. Empty = none, and the plugin then writes '
+        + 'exactly what Set Video Encoder writes. With a VAAPI encoder the decoded frames are uploaded to the GPU '
+        + 'with hwupload.',
+    },
+    {
+      label: 'Force Encoding',
+      name: 'forceEncoding',
+      type: 'boolean',
+      defaultValue: 'true',
+      inputUI: {
+        type: 'switch',
+      },
+      tooltip: 'Specify whether to force encoding if stream already has the target codec',
+    },
+  ],
+  outputs: [
+    {
+      number: 1,
+      tooltip: 'Continue to next plugin',
+    },
+  ],
+});
+
+const VAAPI_UPLOAD_FILTER = 'format=nv12,hwupload';
+
+// "mpeg4, MSMPEG4v3;wmv3" -> ['mpeg4', 'msmpeg4v3', 'wmv3']
+const parseCodecList = (value) => (value === undefined || value === null ? '' : String(value))
+  .split(/[\s,;]+/)
+  .map((codec) => codec.trim().toLowerCase())
+  .filter((codec) => codec !== '');
+
+// the render device getEncoder chose for a VAAPI encoder is in its hardware decoding input arguments
+const deviceFromInputArgs = (inputArgs) => {
+  const at = Array.isArray(inputArgs) ? inputArgs.indexOf('-hwaccel_device') : -1;
+  return at !== -1 && inputArgs[at + 1] ? String(inputArgs[at + 1]) : '';
+};
+
+const plugin = async (args) => {
+  const lib = require('../../../../../methods/lib')();
+  // eslint-disable-next-line no-param-reassign
+  args.inputs = lib.loadDefaultValues(args.inputs, details);
+
+  const { getEncoder } = require('../../../../FlowHelpers/1.0.0/hardwareUtils');
+  const { checkFfmpegCommandInit } = require('../../../../FlowHelpers/1.0.0/interfaces/flowUtils');
+
+  checkFfmpegCommandInit(args);
+
+  const hardwareDecodingInput = args.inputs.hardwareDecoding === true;
+  const hardwareType = String(args.inputs.hardwareType);
+  const cpuDecodeCodecs = parseCodecList(args.inputs.cpuDecodeCodecs);
+  const targetCodec = String(args.inputs.outputCodec);
+  const forceEncoding = args.inputs.forceEncoding === true;
+
+  // a video stream this plugin is going to encode (same test as in the loop below) whose codec is on the list
+  const isEncoded = (stream) => stream.codec_type === 'video'
+    && stream.codec_name !== 'mjpeg'
+    && (forceEncoding || stream.codec_name !== targetCodec);
+  const onList = (stream) => isEncoded(stream) && cpuDecodeCodecs.includes(String(stream.codec_name).toLowerCase());
+
+  // the hardware decoding input flags come before -i, so they are for the whole file: one stream on the list switches
+  // them off for every stream of this job
+  const cpuDecode = args.variables.ffmpegCommand.streams.some(onList);
+  const hardwareDecoding = hardwareDecodingInput && !cpuDecode;
+  // eslint-disable-next-line no-param-reassign
+  args.variables.ffmpegCommand.hardwareDecoding = hardwareDecoding;
+
+  // whether an earlier node already put -init_hw_device in the input arguments (before this plugin adds its own)
+  const initWasThere = args.variables.ffmpegCommand.overallInputArguments.includes('-init_hw_device');
+  let initAdded = false;
+  let initNoted = false;
+
+  for (let i = 0; i < args.variables.ffmpegCommand.streams.length; i += 1) {
+    const stream = args.variables.ffmpegCommand.streams[i];
+
+    if (stream.codec_type === 'video' && stream.codec_name !== 'mjpeg') {
+      const { ffmpegPresetEnabled, ffmpegQualityEnabled } = args.inputs;
+      const ffmpegPreset = String(args.inputs.ffmpegPreset);
+      const ffmpegQuality = String(args.inputs.ffmpegQuality);
+      const hardwarEncoding = args.inputs.hardwareEncoding === true;
+
+      if (
+        forceEncoding
+        || stream.codec_name !== targetCodec
+      ) {
+        args.variables.ffmpegCommand.shouldProcess = true;
+
+        // eslint-disable-next-line no-await-in-loop
+        const encoderProperties = await getEncoder({
+          targetCodec,
+          hardwareEncoding: hardwarEncoding,
+          hardwareType,
+          args,
+        });
+
+        stream.outputArgs.push('-c:{outputIndex}', encoderProperties.encoder);
+
+        if (ffmpegQualityEnabled) {
+          if (encoderProperties.isGpu) {
+            if (encoderProperties.encoder === 'hevc_qsv') {
+              stream.outputArgs.push('-global_quality', ffmpegQuality);
+            } else {
+              stream.outputArgs.push('-qp', ffmpegQuality);
+            }
+          } else {
+            stream.outputArgs.push('-crf', ffmpegQuality);
+          }
+        }
+
+        if (ffmpegPresetEnabled) {
+          if (targetCodec !== 'av1' && ffmpegPreset) {
+            let presetToUse = ffmpegPreset;
+            // Convert CPU preset names to GPU-specific presets for hardware encoders
+            if (encoderProperties.isGpu) {
+              if (encoderProperties.encoder.includes('nvenc')) {
+                const nvencPresetMap = {
+                  veryslow: 'p7',
+                  slower: 'p7',
+                  slow: 'p6',
+                  medium: 'p5',
+                  fast: 'p4',
+                  faster: 'p3',
+                  veryfast: 'p2',
+                  superfast: 'p1',
+                  ultrafast: 'p1',
+                };
+                presetToUse = nvencPresetMap[ffmpegPreset] || 'p5';
+              } else if (encoderProperties.encoder.includes('amf')) {
+                const amfPresetMap = {
+                  veryslow: 'quality',
+                  slower: 'quality',
+                  slow: 'quality',
+                  medium: 'balanced',
+                  fast: 'balanced',
+                  faster: 'speed',
+                  veryfast: 'speed',
+                  superfast: 'speed',
+                  ultrafast: 'speed',
+                };
+                presetToUse = amfPresetMap[ffmpegPreset] || 'balanced';
+              } else if (encoderProperties.encoder.includes('qsv')) {
+                // QSV: Uses CPU-style preset names directly
+              } else {
+                // VAAPI, rkmpp, videotoolbox: -preset not supported
+                presetToUse = null;
+              }
+            }
+            if (presetToUse) {
+              stream.outputArgs.push('-preset', presetToUse);
+            }
+          }
+        }
+
+        if (hardwareDecoding) {
+          stream.inputArgs.push(...encoderProperties.inputArgs);
+        }
+
+        if (encoderProperties.outputArgs) {
+          stream.outputArgs.push(...encoderProperties.outputArgs);
+        }
+
+        // the CPU decode path: nothing is added to the command unless this job has a stream on the list
+        if (cpuDecode) {
+          const isVaapi = String(encoderProperties.encoder).includes('vaapi');
+
+          if (onList(stream)) {
+            args.jobLog(`Set Video Encoder (CPU Decode List): video stream ${stream.index} is ${stream.codec_name}, which is on `
+              + `the CPU decode list (${cpuDecodeCodecs.join(', ')}); it is decoded on the CPU, no hardware decoding flags`
+              + `${isVaapi ? ', frames uploaded to the VAAPI device with hwupload' : ''}`);
+          }
+
+          if (isVaapi) {
+            const overall = args.variables.ffmpegCommand.overallInputArguments;
+            if (initWasThere) {
+              if (!initNoted) {
+                args.jobLog('Set Video Encoder (CPU Decode List): the input arguments already hold -init_hw_device, '
+                  + 'so none is added; its device must be named "va" for the upload filter to find it');
+                initNoted = true;
+              }
+            } else if (!initAdded) {
+              const device = deviceFromInputArgs(encoderProperties.inputArgs);
+              overall.push('-init_hw_device', device ? `vaapi=va:${device}` : 'vaapi=va', '-filter_hw_device', 'va');
+              initAdded = true;
+            }
+            stream.outputArgs.push('-filter:v:{outputTypeIndex}', VAAPI_UPLOAD_FILTER);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    outputFileObj: args.inputFileObj,
+    outputNumber: 1,
+    variables: args.variables,
+  };
+};
+
+module.exports = { details, plugin, parseCodecList };
