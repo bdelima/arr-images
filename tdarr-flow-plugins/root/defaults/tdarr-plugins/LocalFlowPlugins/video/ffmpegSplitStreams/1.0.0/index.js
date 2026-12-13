@@ -27,6 +27,10 @@
  * The path of the video-only file is also stored in the Flow Variable user.videoOnlySource, so the Validator can score the
  * encode against it (Run VMAF Quality Check, Reference file) instead of against the much larger original.
  *
+ * Assumed audio language. When Repair Language Tags leaves the Flow Variable user.assumedAudioLanguage (a container that cannot hold a
+ * language, such as AVI, with one audio track it assumed to be in that language), the one kept audio stream, if it has no language of
+ * its own, is tagged with that language in the audio+subs file, in this same copy.
+ *
  * Only stream selection is translated from the command. Other ffmpeg arguments in it (output arguments, overall
  * arguments) cannot apply to a stream copy and are logged as ignored.
  *
@@ -243,12 +247,25 @@ const plugin = async (args) => {
     subOut += 1;
   });
 
+  // Repair Language Tags (case 3: a container such as AVI that cannot hold a language) leaves the Flow Variable
+  // user.assumedAudioLanguage when the file has one audio track with no language that it assumed to be in that language. The
+  // audio+subs file is written here anyway, so the tag goes on in the same copy (no extra remux). Only when exactly one audio
+  // stream is kept and it has no language tag of its own.
+  const assumedLanguage = String((args.variables && args.variables.user && args.variables.user.assumedAudioLanguage) || '').trim().toLowerCase();
+  const keptAudio = kept.filter((s) => s.codec_type === 'audio');
+  const languageArgs = [];
+  if (/^[a-z]{3}$/.test(assumedLanguage) && keptAudio.length === 1 && String((keptAudio[0].tags && keptAudio[0].tags.language) || '').trim() === '') {
+    languageArgs.push('-metadata:s:a:0', `language=${assumedLanguage}`);
+    args.jobLog(`Split Streams (ffmpeg): Flow Variable user.assumedAudioLanguage is "${assumedLanguage}" and the one kept audio stream `
+      + `(#${keptAudio[0].index}) has no language: tagging it "${assumedLanguage}" in the audio+subs file`);
+  }
+
   const spawnArgs = [
     '-hide_banner', '-nostdin', '-y', '-stats', '-loglevel', 'warning',
     '-i', workingFile,
     '-map', `0:${video.index}`, '-c', 'copy', '-default_mode', defaultMode, videoOut,
     ...kept.flatMap((s) => ['-map', `0:${s.index}`]),
-    '-c', 'copy', ...convert, '-map_chapters', '0', '-default_mode', defaultMode, audioSubsTmp,
+    '-c', 'copy', ...convert, ...languageArgs, '-map_chapters', '0', '-default_mode', defaultMode, audioSubsTmp,
   ];
 
   args.jobLog(`Split Streams (ffmpeg): ${workingFile}`);
