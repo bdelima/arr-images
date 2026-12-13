@@ -31,6 +31,12 @@
  * language, such as AVI, with one audio track it assumed to be in that language), the one kept audio stream, if it has no language of
  * its own, is tagged with that language in the audio+subs file, in this same copy.
  *
+ * AVI input with unset timestamps. ffmpeg's AVI reader leaves the timestamps of some packets unset (seen on a DivX packed-bitstream XviD
+ * file, job 7op1Q06: "Timestamps are unset in a packet for stream 0", and the Matroska muxer refused the second video packet). Nothing is
+ * changed for a file that copies normally. Only when the working file is an AVI and ffmpeg fails with that message, the partly written
+ * outputs are removed and the same command is run once more with -fflags +genpts (generate the missing presentation timestamps) in front
+ * of -i. The Timestamp repair copy below uses the same flag when it was needed.
+ *
  * Only stream selection is translated from the command. Other ffmpeg arguments in it (output arguments, overall
  * arguments) cannot apply to a stream copy and are logged as ignored.
  *
@@ -113,6 +119,9 @@ const parseClock = (text) => {
 // ffmpeg's warnings about the video output's timestamps (output 0, stream 0: the video-only file); see Timestamp repair above
 const VIDEO_DTS_WARNING = /\[vost#0:0\/copy[^\]]*\]\s*(?:Invalid DTS|Non-monotonic DTS)/;
 const SEI_OVERREAD = /SEI type \d+ overread by \d+ bits/;
+// ffmpeg's message when a demuxer hands the muxer a packet with no timestamp; see AVI input with unset timestamps above
+const UNSET_TIMESTAMP = /Timestamps are unset in a packet for stream/;
+const GENPTS_FLAGS = ['-fflags', '+genpts'];
 
 // How many frames the repaired copy's DTS runs behind its position in the stream. The DTS has to be no later than the PTS of
 // every packet, so this must be at least the stream's reorder depth; H.264 and HEVC allow at most 16 frames of reordering.
@@ -260,13 +269,19 @@ const plugin = async (args) => {
       + `(#${keptAudio[0].index}) has no language: tagging it "${assumedLanguage}" in the audio+subs file`);
   }
 
-  const spawnArgs = [
+  // Input flags: none, except -fflags +genpts for the AVI retry (see AVI input with unset timestamps at the top of the file)
+  let inputFlags = [];
+  const buildSpawnArgs = () => [
     '-hide_banner', '-nostdin', '-y', '-stats', '-loglevel', 'warning',
-    '-i', workingFile,
+    ...inputFlags, '-i', workingFile,
     '-map', `0:${video.index}`, '-c', 'copy', '-default_mode', defaultMode, videoOut,
     ...kept.flatMap((s) => ['-map', `0:${s.index}`]),
     '-c', 'copy', ...convert, ...languageArgs, '-map_chapters', '0', '-default_mode', defaultMode, audioSubsTmp,
   ];
+  const spawnArgs = buildSpawnArgs();
+  const isAvi = String((args.inputFileObj && args.inputFileObj.ffProbeData && args.inputFileObj.ffProbeData.format
+    && args.inputFileObj.ffProbeData.format.format_name) || '').toLowerCase().split(',').map((f) => f.trim()).includes('avi')
+    || String((args.inputFileObj && args.inputFileObj.container) || '').toLowerCase() === 'avi';
 
   args.jobLog(`Split Streams (ffmpeg): ${workingFile}`);
   args.jobLog(`  video-only file (becomes the working file): ${describe(video)} -> ${videoOut}`);
@@ -303,11 +318,13 @@ const plugin = async (args) => {
     const originalParse = cli.parseOutput;
     const sei = createCounter(SEI_OVERREAD);
     const dts = createCounter(VIDEO_DTS_WARNING);
+    const unset = createCounter(UNSET_TIMESTAMP);
     let lastPercent = -1;
     cli.parseOutput = (data) => {
       try {
         sei.feed(data);
         dts.feed(data);
+        unset.feed(data);
       } catch (e) {
         // counting is cosmetic
       }
@@ -330,7 +347,7 @@ const plugin = async (args) => {
       }
     };
     const res = await cli.runCli();
-    return { cli, res, seiOverreads: sei.count, dtsWarnings: dts.count };
+    return { cli, res, seiOverreads: sei.count, dtsWarnings: dts.count, unsetTimestamps: unset.count };
   };
 
   const removeQuietly = (f) => {
@@ -359,7 +376,7 @@ const plugin = async (args) => {
     }
     const fixArgs = [
       '-hide_banner', '-nostdin', '-y', '-stats', '-loglevel', 'warning',
-      '-i', workingFile,
+      ...inputFlags, '-i', workingFile,
       '-map', `0:${video.index}`, '-c', 'copy', '-bsf:v', dtsRepairFilter(fps), '-avoid_negative_ts', 'disabled',
       '-default_mode', defaultMode, videoFix,
     ];
@@ -387,7 +404,17 @@ const plugin = async (args) => {
   let seiOverreads = 0;
   let audioSubsRenamed = false;
   try {
-    const first = await runFfmpeg(spawnArgs);
+    let first = await runFfmpeg(spawnArgs);
+    if (isAvi && first.res.cliExitCode !== 0 && !first.cli.cancelled && first.unsetTimestamps > 0) {
+      args.jobLog('Split Streams (ffmpeg): the AVI gave packets without timestamps and the copy failed; removing the partly written files '
+        + 'and running the command again with -fflags +genpts');
+      removeQuietly(videoOut);
+      removeQuietly(audioSubsTmp);
+      inputFlags = GENPTS_FLAGS;
+      const retryArgs = buildSpawnArgs();
+      args.jobLog(`Split Streams (ffmpeg): ${ffmpeg} ${retryArgs.join(' ')}`);
+      first = await runFfmpeg(retryArgs);
+    }
     if (first.res.cliExitCode !== 0 || first.cli.cancelled) {
       throw new Error(`Split Streams (ffmpeg): ffmpeg ${first.cli.cancelled ? 'was cancelled' : `failed (exit ${first.res.cliExitCode})`}`);
     }
@@ -431,5 +458,5 @@ const plugin = async (args) => {
 };
 
 module.exports = {
-  details, plugin, audioSubsJobTag, createCounter, parseRate, dtsFrameRate, dtsRepairFilter, VIDEO_DTS_WARNING, SEI_OVERREAD,
+  details, plugin, audioSubsJobTag, createCounter, UNSET_TIMESTAMP, parseRate, dtsFrameRate, dtsRepairFilter, VIDEO_DTS_WARNING, SEI_OVERREAD,
 };
