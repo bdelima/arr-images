@@ -702,15 +702,17 @@ Several overlays are separated by `|`. Put it on the server container only; remo
   for an exact match with its `languages` input (`eng,en` in the template: a track tagged `eng` or a raw `en` both count). If no audio
   track matches, the file goes to Repair Language Tags: output 1 (tags repaired) continues to Begin Command, output 2 (nothing to
   repair) goes to Fail Flow. Repair Language Tags changes a Matroska file only in place with `mkvpropedit` (no remux), only tracks with
-  no language, and only in one of two cases. (1) The container was last written by ffmpeg (muxing or writing application starts with
+  no language, and only in case 1 or 2. (1) The container was last written by ffmpeg (muxing or writing application starts with
   `Lavf`, the signature of the old `-map_metadata -1` remux) and it has an untagged audio track: every untagged audio and subtitle track
   is set to `eng`. (2) The file has exactly one audio track, that track has no language, and the first video track has the same
   language (`eng`, a raw `en`, or a BCP 47 tag such as `en` or `en-US` on its own): that audio track, and only that one, is set to
-  `eng`. Case 2 does not look at the writing application. A video tagged with another language, or untagged, never causes a change.
+  `eng`. Case 2 does not look at the writing application. In cases 1 and 2, a video tagged with another language, or untagged, never causes a change.
   The tag written is the legacy three-letter one on purpose: a track tagged only through `language-ietf` shows no language in ffprobe,
   so Require English Audio would not see it. Each change is read back with `mkvmerge --identify`. (3) An AVI with exactly one
   untagged audio track is assumed to be English: nothing is written here, and Split Streams tags the audio+subtitles file (see
-  `assumeContainers` above).
+  `assumeContainers` above). (4) A Matroska file with no damage signature, exactly one audio track with no language, and a video
+  track with no language (or no video track) is treated like case 3 (since 0.30.2; the `assumeUntaggedMatroska` input, default on,
+  switches it off). A video tagged with another language is still respected.
 - **Tests.** [`ci.yml`](.github/workflows/ci.yml) builds the image and runs [`smoke-test.sh`](tdarr-flow-plugins/smoke-test.sh):
   exactly the expected files, byte-identical to the repo, `node --check`, the s6 files, and the start-up script's copy rule
   (install / unchanged / replace-and-log / put back / retire / twice is a no-op / owner and mode) in a container. CI has no Tdarr server,
