@@ -1,7 +1,7 @@
 const details = () => ({
   name: 'Repair Language Tags',
-  description: 'Puts a language tag back on audio and subtitle tracks that lost it. A Matroska file is changed in one of two cases, '
-    + 'both done in place with mkvpropedit (no remux, the streams are not touched), and tracks that already have a language are never changed. '
+  description: 'Puts a language tag back on audio and subtitle tracks that lost it. A Matroska file is changed in place with mkvpropedit '
+    + 'in case 1 or 2 (no remux, the streams are not touched), and tracks that already have a language are never changed. '
     + '(1) Damage signature: the container was last written by ffmpeg/libavformat (muxing application starts with "Lavf", as left by '
     + 'a remux with -map_metadata -1) AND it has at least one audio track with no language. Every audio and subtitle track with no language '
     + 'is then set to the configured language. '
@@ -12,7 +12,9 @@ const details = () => ({
     + 'Nothing is written and nothing is remuxed here: the plugin sets the Flow Variable user.assumedAudioLanguage to the configured language and '
     + 'Split Streams (ffmpeg), later in the flow, tags that audio track in the audio+subs file it writes anyway. '
     + 'This assumes the one audio track is in the configured language: the file itself says nothing about it. '
-    + 'A video track with no language, or with a different language, never causes a change, because output 1 is treated as "now has the configured language". '
+    + '(4) A Matroska file (see the assumeUntaggedMatroska input) with exactly one audio track, no language on it or on the video track, and no damage signature: '
+    + 'handled like case 3, the audio track is assumed to be in the configured language. A video track tagged with a different language is respected. '
+    + 'A video track with no language, or with a different language, never causes a change in case 1 or 2, because output 1 is treated as "now has the configured language". '
     + 'Output 1 = tags repaired, output 2 = nothing to do (the reason is in the job log).',
   style: {
     borderColor: 'green',
@@ -51,6 +53,15 @@ const details = () => ({
         + 'is touched, so Split Streams must come later in the flow. Leave empty to turn case 3 off (such files then leave through output 2).',
     },
     {
+      name: 'assumeUntaggedMatroska',
+      type: 'boolean',
+      defaultValue: 'true',
+      inputUI: { type: 'switch' },
+      tooltip: 'Case 4: a Matroska file with no damage signature, exactly one audio track with no language, and a video track with no language '
+        + 'is assumed to be in the language above, the same way as case 3 (Flow Variable user.assumedAudioLanguage, tagged by Split Streams '
+        + '(ffmpeg), nothing written to the file now). A video track tagged with another language is respected. Switch off to send such files out of output 2.',
+    },
+    {
       name: 'dryRun',
       type: 'boolean',
       defaultValue: 'false',
@@ -59,7 +70,7 @@ const details = () => ({
     },
   ],
   outputs: [
-    { number: 1, tooltip: 'Language tags were repaired (case 3: Flow Variable user.assumedAudioLanguage is set, Split Streams (ffmpeg) writes the tag)' },
+    { number: 1, tooltip: 'Language tags were repaired (cases 3 and 4: Flow Variable user.assumedAudioLanguage is set, Split Streams (ffmpeg) writes the tag)' },
     { number: 2, tooltip: 'Nothing to repair (not Matroska, no damage signature and no single untagged audio track under a tagged video track); the file was not changed' },
   ],
 });
@@ -80,6 +91,7 @@ const plugin = async (args) => {
   const assumeContainers = String(args.inputs.assumeContainers === undefined || args.inputs.assumeContainers === null ? '' : args.inputs.assumeContainers)
     .split(',').map((c) => c.trim().toLowerCase()).filter((c) => c !== '');
   const dryRun = args.inputs.dryRun === true || String(args.inputs.dryRun).toLowerCase() === 'true';
+  const assumeUntaggedMatroska = args.inputs.assumeUntaggedMatroska === true || String(args.inputs.assumeUntaggedMatroska).toLowerCase() === 'true';
 
   if (!/^[a-z]{3}$/.test(language)) {
     throw new Error(`Repair Language Tags: language must be a three-letter ISO 639-2 code, got "${args.inputs.language}"`);
@@ -140,7 +152,9 @@ const plugin = async (args) => {
   // Case 3. A container that cannot carry a language tag (AVI): nothing can be written in place and the file is not remuxed here
   // (the flow splits the streams into new files shortly after, and that copy is where the tag is written). The decision is left in
   // the Flow Variable user.assumedAudioLanguage; Split Streams (ffmpeg) puts it on the audio track of the audio+subs file it writes.
-  const assumeLanguage = (info, containerType) => {
+  // Case 4 uses the same mechanism for a Matroska file that can hold a tag but whose only audio track and video track have none
+  // (holdsTags true), for example a file written by an old mkvmerge that tagged nothing.
+  const assumeLanguage = (info, containerType, holdsTags) => {
     const tracks = info.tracks || [];
     const audioTracks = tracks.filter((t) => t.type === 'audio');
     if (audioTracks.length !== 1) {
@@ -148,8 +162,11 @@ const plugin = async (args) => {
     }
     const audio = audioTracks[0];
     if (!isUntagged(audio)) return notRequired('the only audio track already has a language');
-    log(`${containerType} cannot hold a language tag and the file has exactly one audio track (#${audio.id}, ${audio.codec || 'unknown codec'}): `
-      + `assuming it is "${language}" (the file does not say what language it is). Nothing is written now: the Flow Variable `
+    const why = holdsTags
+      ? `${containerType} file with no damage signature: its only audio track (#${audio.id}, ${audio.codec || 'unknown codec'}) has no language and `
+        + 'neither has the video track'
+      : `${containerType} cannot hold a language tag and the file has exactly one audio track (#${audio.id}, ${audio.codec || 'unknown codec'})`;
+    log(`${why}: assuming the audio is "${language}" (the file does not say what language it is). Nothing is written now: the Flow Variable `
       + `user.assumedAudioLanguage is set to "${language}" and Split Streams (ffmpeg) tags the track in the audio+subs file it writes`);
     if (dryRun) return notRequired(`dry run: would set user.assumedAudioLanguage=${language}`);
     args.variables = args.variables || {};
@@ -207,6 +224,11 @@ const plugin = async (args) => {
       why = `the file has exactly one audio track (#${audioTracks[0].id}), it has no language, and the video track (#${video.id}) is tagged "${language}": giving the audio track the video track's language`;
     }
     if (!targets) {
+      // Case 4: exactly one audio track with no language and a video track with no language either (a tagged video track of
+      // another language is respected, and case 2 above already handled the configured one).
+      if (assumeUntaggedMatroska && audioTracks.length === 1 && isUntagged(audioTracks[0]) && (!video || isUntagged(video))) {
+        return assumeLanguage(info, containerType, true);
+      }
       return notRequired(reasons.join('; '));
     }
   }
