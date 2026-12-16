@@ -25,6 +25,7 @@
 // Wired 2026-12-12: the three Set Video Encoder nodes (<30fps VAAPI Encoder, <30fps QSV Encoder, Set >30fps Video Encoder) are now the local plugin Set Video Encoder (CPU Decode List), setVideoEncoderCpuDecode, with every setting as before and CPU Decode Codecs = mpeg4, so XviD/DivX (ffprobe codec mpeg4) is decoded on the CPU and uploaded to the GPU with hwupload on VAAPI; any other file gets the same command as the Community node. Reason: job kyHtInq (27 Dresses), where the Arc A380 could not hardware-decode mpeg4 profile 15. Nodes and edges are otherwise as in the live "Encoder (v2)"; two node positions (Route to same encoder 9T5SjM7Q6 and Set Working File g8_qHXA8W, x 720 -> 708) follow the live flow. The QSV node with CPU-decoded frames and the VAAPI command through this plugin were not run on hardware.
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
+// Synced to Bob's live "Encoder (v3)" on 2026-12-16 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-09 template: 52 nodes and 69 edges (were 50 and 67). New: "Check Video Bitrate Floor" (Minimum Bits Per Pixel 0.007, Minimum Video kbps left at 0) and "Fail Flow (low bit rate)" ("Final bitrate too low, likely a bad source"), between "Execute (encode)" and the first "Compare File Size To Source"; output 1 goes on to the size check, output 2 to the Fail Flow. One node position moved.
 const details = () => ({
     "_id": "bdelima/Encoder",
     "name": "Encoder",
@@ -668,7 +669,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "IKvxCVZdn",
         "position": {
-          "x": 972,
+          "x": 948,
           "y": 396
         }
       },
@@ -802,6 +803,36 @@ const details = () => ({
         "inputsDB": {
           "requiredWorkerType": "GPU",
           "requiredNodeTags": "{{{args.variables.user.routeNodeTags}}}"
+        }
+      },
+      {
+        "name": "Check Video Bitrate Floor",
+        "sourceRepo": "Local",
+        "pluginName": "checkVideoBitrateFloor",
+        "version": "1.0.0",
+        "id": "UdaVs7-2L",
+        "position": {
+          "x": 1200,
+          "y": 672
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "minBpp": "0.007"
+        }
+      },
+      {
+        "name": "Fail Flow (low bit rate)",
+        "sourceRepo": "Community",
+        "pluginName": "failFlow",
+        "version": "1.0.0",
+        "id": "Phcl1IvYH",
+        "position": {
+          "x": 1224,
+          "y": 732
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "reason": "Final bitrate too low, likely a bad source"
         }
       }
     ],
@@ -1143,13 +1174,6 @@ const details = () => ({
         "id": "6KrMKZcQ7"
       },
       {
-        "source": "Y40uvSwMF",
-        "sourceHandle": "1",
-        "target": "IKvxCVZdn",
-        "targetHandle": null,
-        "id": "aM__9kisP"
-      },
-      {
         "source": "IKvxCVZdn",
         "sourceHandle": "2",
         "target": "UcmLCHlFV",
@@ -1274,6 +1298,27 @@ const details = () => ({
         "target": "7D1MRCH2-",
         "targetHandle": null,
         "id": "MFgCpkTao"
+      },
+      {
+        "source": "Y40uvSwMF",
+        "sourceHandle": "1",
+        "target": "UdaVs7-2L",
+        "targetHandle": null,
+        "id": "CGA4vIf1C"
+      },
+      {
+        "source": "UdaVs7-2L",
+        "sourceHandle": "1",
+        "target": "IKvxCVZdn",
+        "targetHandle": null,
+        "id": "rFJCp7kFR"
+      },
+      {
+        "source": "UdaVs7-2L",
+        "sourceHandle": "2",
+        "target": "Phcl1IvYH",
+        "targetHandle": null,
+        "id": "-tI2oeDWg"
       }
     ]
   });
