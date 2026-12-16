@@ -25,7 +25,7 @@
 // Synced to Bob's live "Controller (v18)" on 2026-12-09 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-04 template: 31 nodes and 44 edges (were 29 and 42). New: Mark Step: clean streams (D3gahWJ3J, label controller-clean-streams) now sits between Check Audio Dropouts output 1 and Begin Command (edge 4rcfgpLVu is replaced by the two edges lSQKRftYl and lKV0GRAjP through it), and Mark Step: split streams (APpn_V53M, label controller-split-streams) follows Remove non-english subtitles (edge evnbPsH-6). The edge from Remove non-english subtitles to Split Streams (scE6) is gone, and the pasted flow had no edge leaving Mark Step: split streams (a state saved mid-edit), so the edge Mark Step: split streams to Split Streams is restored here under the id scE6 (44 edges); without it the nodes after Split Streams could not be reached. Six node positions moved (Begin Command, the four Remove nodes and Fail Flow (bad audio)). Every other node setting is as before.
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
-// Synced to Bob's live "Controller (v20)" on 2026-12-16 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-09 template: 33 nodes and 46 edges (were 31 and 44). New: "Vaildate source bitrate" (Check CBR Source, Without MediaInfo = fail, mode left at narrow) and "Fail Flow (bad video)". "Already re-encoded?" outputs 2 and 3 now go to the CBR check instead of straight to Require English Audio; the CBR check's output 1 goes to Require English Audio and its output 2 to Fail Flow (bad video). Check Audio Dropouts moved from before "Mark Step: clean streams" to straight after Split Streams (Source = audioSubs, so it reads the split audio+subs file), then Detect H.264 SEI/SPS Splice; Require English Audio and Repair Language Tags output 1 now go to "Mark Step: clean streams". Fail Flow nodes carry their reasons (the live text "Aduio has dropouts or is completely silent" and the trailing space in "Source bitrate has signature of a fake video " are kept as they are live). Most node positions moved.
+// Synced to Bob's live "Controller (v20)" on 2026-12-16 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-09 template: 33 nodes and 46 edges (were 31 and 44). New: "Vaildate source bitrate" (Check CBR Source, Without MediaInfo = fail, mode left at narrow) and "Fail Flow (bad video)". "Already re-encoded?" outputs 2 and 3 now go to the CBR check instead of straight to Require English Audio; the CBR check's output 1 goes to Require English Audio and its output 2 to Fail Flow (bad video). Check Audio Dropouts moved from before "Mark Step: clean streams" to straight after Split Streams (Source = audioSubs, so it reads the split audio+subs file), then Detect H.264 SEI/SPS Splice; Require English Audio and Repair Language Tags output 1 now go to "Mark Step: clean streams". Fail Flow nodes carry their reasons. Typos fixed in this template, not yet in the live flow: "Vaildate source bitrate" is "Validate source bitrate", the reason "Aduio has dropouts or is completely silent" is "Audio has ...", and the reason "Source bitrate has signature of a fake video " lost its trailing space. Most node positions moved.
 const details = () => ({
     "_id": "bdelima/Controller",
     "name": "Controller",
@@ -473,7 +473,7 @@ const details = () => ({
           "y": 12
         },
         "inputsDB": {
-          "reason": "Aduio has dropouts or is completely silent"
+          "reason": "Audio has dropouts or is completely silent"
         }
       },
       {
@@ -492,7 +492,7 @@ const details = () => ({
         }
       },
       {
-        "name": "Vaildate source bitrate",
+        "name": "Validate source bitrate",
         "sourceRepo": "Local",
         "pluginName": "checkCbrSource",
         "version": "1.0.0",
@@ -518,7 +518,7 @@ const details = () => ({
         },
         "fpEnabled": true,
         "inputsDB": {
-          "reason": "Source bitrate has signature of a fake video "
+          "reason": "Source bitrate has signature of a fake video"
         }
       }
     ],
