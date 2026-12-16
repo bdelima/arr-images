@@ -26,10 +26,10 @@
  *
  * Video bitrate, first one that works:
  *   1. the video stream's bit_rate
- *   2. the stream tag BPS / BPS-<lang> (written by mkvmerge)
- *   3. NUMBER_OF_BYTES[-lang] x 8 / DURATION[-lang] stream tags
- *   4. the container's overall bit_rate minus the audio streams (their bit_rate, else Assumed Audio kbps)
- *   5. the file's size on disk x 8 / the container duration, minus the audio streams the same way
+ *   2. the file's size on disk x 8 / the container duration, minus the audio streams (their bit_rate, else Assumed Audio kbps)
+ *   3. the container's overall bit_rate minus the audio streams the same way
+ * The BPS and NUMBER_OF_BYTES stream tags are deliberately not read: ffmpeg copies them from the source into a re-encode, so
+ * a tiny encode would still claim the source's bitrate.
  *
  * Sets Flow Variables (readable by Tag Output Metadata): tdarrOutputVideoKbps, tdarrOutputBpp, tdarrBitrateFloor
  * (ok | below-floor | unmeasured).
@@ -92,24 +92,6 @@ const parseRate = (raw) => {
   return n / d;
 };
 
-// mkvmerge statistics tag, e.g. "02:40:13.440000000"
-const parseClock = (raw) => {
-  const m = /^(\d+):(\d{2}):(\d{2}(?:\.\d+)?)$/.exec(String(raw || '').trim());
-  if (!m) return 0;
-  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-};
-
-const tagValue = (tags, baseName) => {
-  if (!tags) return undefined;
-  const wanted = baseName.toUpperCase();
-  const keys = Object.keys(tags);
-  for (let i = 0; i < keys.length; i += 1) {
-    const upper = keys[i].toUpperCase();
-    if (upper === wanted || upper.startsWith(`${wanted}-`)) return tags[keys[i]];
-  }
-  return undefined;
-};
-
 const pickVideoStream = (streams) => {
   if (!Array.isArray(streams)) return undefined;
   return streams.find((s) => s.codec_type === 'video'
@@ -143,22 +125,15 @@ const getVideoBitrate = (videoStream, probe, assumedAudioKbps, fileBytes) => {
   const direct = Number(videoStream.bit_rate);
   if (direct > 0) return { bps: direct, source: 'stream bit_rate' };
 
-  const bpsTag = Number(tagValue(videoStream.tags, 'BPS'));
-  if (bpsTag > 0) return { bps: bpsTag, source: 'stream tag BPS' };
-
-  const bytes = Number(tagValue(videoStream.tags, 'NUMBER_OF_BYTES'));
-  const secs = parseClock(tagValue(videoStream.tags, 'DURATION'));
-  if (bytes > 0 && secs > 0) return { bps: (bytes * 8) / secs, source: 'stream tags NUMBER_OF_BYTES / DURATION' };
-
   const audioBps = audioBitsPerSecond(probe, assumedAudioKbps);
-  const containerBps = Number(probe && probe.format && probe.format.bit_rate);
-  if (containerBps > 0 && containerBps - audioBps > 0) {
-    return { bps: containerBps - audioBps, source: 'container bit_rate minus audio' };
-  }
-
   const duration = Number(probe && probe.format && probe.format.duration);
   if (fileBytes > 0 && duration > 0 && (fileBytes * 8) / duration - audioBps > 0) {
     return { bps: (fileBytes * 8) / duration - audioBps, source: 'file size / duration minus audio' };
+  }
+
+  const containerBps = Number(probe && probe.format && probe.format.bit_rate);
+  if (containerBps > 0 && containerBps - audioBps > 0) {
+    return { bps: containerBps - audioBps, source: 'container bit_rate minus audio' };
   }
   return { bps: 0, source: 'unknown' };
 };

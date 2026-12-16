@@ -55,7 +55,7 @@ while IFS= read -r f; do
   esac
   count=$((count + 1))
 done < <(cd tdarr-flow-plugins/root && find defaults -type f | sort)
-[ "$count" -ge 48 ] || fail "only $count plugin/template files shipped (expected at least 44 plugins and 4 templates)"
+[ "$count" -ge 50 ] || fail "only $count plugin/template files shipped (expected at least 46 plugins and 4 templates)"
 for p in classifySource setMaxBitrate tagEncodeSettings tagOutputMetadata checkSourceEfficiency setSourceRelativeBitrate setEncodeQuality setQualityWithNodeOffset requireEnglishAudio removeUntaggedAudio mkvmergeExecute ffmpegSplitStreams setReEncodeOffset saveCurrentNode compareFileSizeToSource readSourceFileTag tagVmafScore doviLookInSource hdr10PlusExtract doviExtractRpu doviCountFrames doviCheckRpuFrames doviWriteRawStream hdr10PlusInject doviInjectRpu doviMuxResult doviVerifyResult doviCleanUp repairLanguageTags markStep requireTrail runVmaf keepAwake setQualityWithTierOffset detectH264Splice fixH264Splice checkEncodeTags checkAudioDropouts compareFileDurationToVideo routeEncodeJob routeVmafJob cleanupAudioSubs logQueueState setVideoEncoderCpuDecode checkVideoBitrateFloor checkCbrSource; do
   [ -s "$work/defaults/tdarr-plugins/LocalFlowPlugins/video/$p/1.0.0/index.js" ] || fail "plugin $p is missing at LocalFlowPlugins/video/$p/1.0.0/index.js"
 done
