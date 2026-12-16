@@ -16,7 +16,7 @@
 // 0.27.0 (2026-12-09), from Bob's live "Muxer (v1)" of that day (39 nodes, 55 edges, identical to the template above). The audio+subs cache file is now deleted at the very end instead of right after the combine. The runCli node Cleanup audio+subs cache file (valCleanPT, rm -f of <cache>/<original name>-audiosubs.mkv) becomes Clean Up Audio+Subs Cache (same id, the Local plugin cleanupAudioSubs) and moves behind Replace Original File (new edge eReplaceToClean, Replace Original File output 1 to it); mkvmerge (final combine) now goes straight to Compare File Duration To Video (edge ePT3b replaces ePT3 and avuz-zXE_). mkvmerge Execute's new output 2 (a second run of a job that already finished) is left unconnected on purpose, so that run ends there. Still 39 nodes and 55 edges. Why: a second worker running the same job (job pWK9dQK) reached the combine after the first worker had deleted the file and sent the job to Require Review.
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
-// Synced to Bob's live "Muxer (v3)" on 2026-12-16 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-09 template: 40 nodes and 55 edges (were 39 and 55). New: "Fail Flow (no final healthcheck)" ("Final healthcheck failed to run"); "Require health check before Replace" output 2 now goes to it instead of to "Fail Flow (bad duration)". The Fail Flow nodes now carry their reasons, and "Fail Flow (bad duration) " is named with the trailing space and the reason with the stray ")" it has live.
+// Synced to Bob's live "Muxer (v3)" on 2026-12-16 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-09 template: 40 nodes and 55 edges (were 39 and 55). New: "Fail Flow (no final healthcheck)" ("Final healthcheck failed to run"); "Require health check before Replace" output 2 now goes to it instead of to "Fail Flow (bad duration)". The Fail Flow nodes now carry their reasons. Typos fixed in this template, not yet in the live flow: the trailing space in the name "Fail Flow (bad duration) " and the stray ")" at the end of its reason "Video duration outside of acceptable range)".
 const details = () => ({
     "_id": "bdelima/Muxer",
     "name": "Muxer",
@@ -96,7 +96,7 @@ const details = () => ({
         }
       },
       {
-        "name": "Fail Flow (bad duration) ",
+        "name": "Fail Flow (bad duration)",
         "sourceRepo": "Community",
         "pluginName": "failFlow",
         "version": "1.0.0",
@@ -107,7 +107,7 @@ const details = () => ({
           "y": 360
         },
         "inputsDB": {
-          "reason": "Video duration outside of acceptable range)"
+          "reason": "Video duration outside of acceptable range"
         }
       },
       {
