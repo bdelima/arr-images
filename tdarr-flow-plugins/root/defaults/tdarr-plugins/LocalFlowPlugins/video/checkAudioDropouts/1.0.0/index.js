@@ -6,9 +6,17 @@
  * race, the longest 0.9 s); the audio data is intact and the container has no gaps, so a decode check and a timestamp check
  * both pass, and what a listener hears is crackling or static where the sound cuts out and comes back.
  *
- * Output 1: fewer dropouts than the minimum were found - carry on.
- * Output 2: the minimum number of dropouts or more were found - wire this output to a Fail Flow node. Every spot is
- *           written to the job log so the result can be reviewed independently.
+ * A second reason to flag the file is a stream that is silent for most of its length. A release can carry a track of
+ * digital silence for the whole episode (one such file was 44 minutes of silence in 1.4 MB of AAC): there is no sound for a
+ * dropout to be cut into, so the dropout count stays at 0, and the silence is listed as "ignored" because it starts at the
+ * start of the stream. The same scan adds up every silence it found (at or below the Silence Level on all channels, at least
+ * the Minimum Silence Length) and compares the total with the stream's length. At or above Silent Share To Flag The File (default
+ * 90 percent) the file is flagged. 0 turns this off. A silent track is rare on a real episode, but a silent film or a stream
+ * of near-silence at a low level is not a bad release, so the share is a setting.
+ *
+ * Output 1: fewer dropouts than the minimum were found, and the stream is not silent for the flagged share - carry on.
+ * Output 2: the minimum number of dropouts or more were found, or the stream is silent for the flagged share or more - wire
+ *           this output to a Fail Flow node. Every spot is written to the job log so the result can be reviewed independently.
  * A scan that cannot be made (no ffmpeg, no audio stream tagged with an accepted language, ffmpeg failing or timing out,
  * a bad input value) fails the job; it never leaves through output 1.
  *
@@ -49,7 +57,8 @@ const details = () => ({
   name: 'Check Audio Dropouts',
   description: 'Scans the English default audio stream (the stream tagged with an accepted language that is flagged default, '
     + 'else the first one) for dropouts: short stretches of digital silence cut into loud audio, which sound like crackling. '
-    + 'Output 1 = fewer than the minimum number of dropouts found. Output 2 = the minimum or more: wire it to Fail Flow. '
+    + 'It also flags a stream that is silent for most of its length (default 90 percent or more). '
+    + 'Output 1 = fewer than the minimum number of dropouts found and not mostly silent. Output 2 = either flag: wire it to Fail Flow. '
     + 'Every spot is written to the job log. A scan that cannot be made fails the job.',
   style: { borderColor: '#6efefc' },
   tags: 'video',
@@ -136,6 +145,17 @@ const details = () => ({
         + 'steps are still logged). A number from 0 to 2.',
     },
     {
+      label: 'Silent Share To Flag The File (%)',
+      name: 'minSilentPercent',
+      type: 'number',
+      defaultValue: '90',
+      inputUI: { type: 'text' },
+      tooltip: 'The file leaves through output 2 when the scanned stream is silent (at or below the Silence Level on all '
+        + 'channels, in stretches of at least the Minimum Silence Length) for at least this percentage of its length, whatever '
+        + 'the dropout count. 0 = off. A number from 0 to 100. Uncalibrated starting value: the file this was added for was '
+        + '100 percent silent.',
+    },
+    {
       label: 'Spots To List In The Job Log',
       name: 'maxLoggedSpots',
       type: 'number',
@@ -146,8 +166,8 @@ const details = () => ({
     },
   ],
   outputs: [
-    { number: 1, tooltip: 'Fewer dropouts than the minimum were found' },
-    { number: 2, tooltip: 'The minimum number of dropouts or more were found: fail the flow (review)' },
+    { number: 1, tooltip: 'Fewer dropouts than the minimum were found, and the stream is not silent for the flagged share' },
+    { number: 2, tooltip: 'The minimum number of dropouts or more were found, or the stream is mostly silent: fail the flow (review)' },
   ],
 });
 
@@ -264,6 +284,13 @@ const frameAt = (times, t) => {
   }
   return found;
 };
+
+// Total length in seconds of the silences, each cut to the stream (a silence with no end runs to the end of the stream).
+const silentSecondsOf = (silences, streamSeconds) => silences.reduce((sum, s) => {
+  const start = Math.max(0, s.start);
+  const end = Math.min(streamSeconds, s.end === null ? streamSeconds : s.end);
+  return sum + Math.max(0, end - start);
+}, 0);
 
 // Sorts the silences into dropouts and ignored ones.
 //   frames: { times, peaks, steps, frameSeconds } - for every audio frame its start time, highest peak (dB) and largest step
@@ -423,6 +450,7 @@ const plugin = async (args) => {
   const maxDropoutSeconds = num(args.inputs.maxDropoutSeconds);
   const loudDb = num(args.inputs.loudDb);
   const minEdgeStep = num(args.inputs.minEdgeStep);
+  const minSilentPercent = num(args.inputs.minSilentPercent);
   const maxLoggedSpots = num(args.inputs.maxLoggedSpots);
 
   if (accepted.length === 0) fail('no accepted audio languages are set, so no stream can be chosen');
@@ -432,6 +460,7 @@ const plugin = async (args) => {
   if (!(maxDropoutSeconds >= 0.05 && maxDropoutSeconds <= 60)) fail(`Maximum Dropout Length "${args.inputs.maxDropoutSeconds}" is not a number from 0.05 to 60`);
   if (!(loudDb >= -90 && loudDb <= 0)) fail(`Loud Level "${args.inputs.loudDb}" is not a number from -90 to 0`);
   if (!(minEdgeStep >= 0 && minEdgeStep <= 2)) fail(`Minimum Edge Step "${args.inputs.minEdgeStep}" is not a number from 0 to 2`);
+  if (!(minSilentPercent >= 0 && minSilentPercent <= 100)) fail(`Silent Share "${args.inputs.minSilentPercent}" is not a number from 0 to 100`);
   if (!Number.isInteger(maxLoggedSpots) || maxLoggedSpots < 1 || maxLoggedSpots > 5000) fail(`Spots To List "${args.inputs.maxLoggedSpots}" is not a whole number from 1 to 5000`);
 
   const source = String(args.inputs.source === undefined || args.inputs.source === null ? 'working' : args.inputs.source).trim();
@@ -518,13 +547,23 @@ const plugin = async (args) => {
   args.variables.user.audioDropoutCount = dropouts.length;
   args.variables.user.audioDropoutStream = chosen.index;
 
-  const flagged = dropouts.length >= minDropouts;
+  const flaggedDropouts = dropouts.length >= minDropouts;
+  const silentSeconds = silentSecondsOf(scan.silences, streamSeconds);
+  const silentPercent = streamSeconds > 0 ? Math.min(100, (100 * silentSeconds) / streamSeconds) : 0;
+  const flaggedSilent = minSilentPercent > 0 && silentPercent >= minSilentPercent;
+  args.variables.user.audioSilentPercent = Number(silentPercent.toFixed(2));
   log(`${dropouts.length} dropout(s) and ${ignored.length} ignored silence(s) in stream #${chosen.index}: `
-    + `${flagged ? `FLAGGED (${dropouts.length} is at least the minimum ${minDropouts}), leaving through output 2` : `not flagged (the minimum is ${minDropouts}), leaving through output 1`}`);
+    + `${flaggedDropouts ? `FLAGGED (${dropouts.length} is at least the minimum ${minDropouts})` : `not flagged (the minimum is ${minDropouts})`}`);
+  log(`silent share: ${silentSeconds.toFixed(1)} s of ${streamSeconds.toFixed(1)} s (${silentPercent.toFixed(1)} percent) of stream #${chosen.index} is at most ${silenceDb} dB on all channels: `
+    + `${minSilentPercent === 0 ? 'not checked (Silent Share is 0)' : flaggedSilent ? `FLAGGED (at least the limit ${minSilentPercent} percent)` : `not flagged (the limit is ${minSilentPercent} percent)`}`);
+  const flagged = flaggedDropouts || flaggedSilent;
+  log(flagged
+    ? `FLAGGED (${[flaggedDropouts ? 'dropouts' : null, flaggedSilent ? 'silent stream' : null].filter(Boolean).join(' and ')}), leaving through output 2`
+    : 'not flagged, leaving through output 1');
   if (typeof args.updateWorker === 'function') {
     try { args.updateWorker({ percentage: 100, outputFileSizeInGbytes: 0, estSize: 0, ETA: '0:00:00' }); } catch (e) { /* cosmetic */ }
   }
   return { outputFileObj: args.inputFileObj, outputNumber: flagged ? 2 : 1, variables: args.variables };
 };
 
-module.exports = { details, plugin, pickAudioStream, findDropouts, scanStream, clock };
+module.exports = { details, plugin, pickAudioStream, findDropouts, silentSecondsOf, scanStream, clock };
