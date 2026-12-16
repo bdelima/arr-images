@@ -25,6 +25,7 @@
 // Synced to Bob's live "Controller (v18)" on 2026-12-09 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-04 template: 31 nodes and 44 edges (were 29 and 42). New: Mark Step: clean streams (D3gahWJ3J, label controller-clean-streams) now sits between Check Audio Dropouts output 1 and Begin Command (edge 4rcfgpLVu is replaced by the two edges lSQKRftYl and lKV0GRAjP through it), and Mark Step: split streams (APpn_V53M, label controller-split-streams) follows Remove non-english subtitles (edge evnbPsH-6). The edge from Remove non-english subtitles to Split Streams (scE6) is gone, and the pasted flow had no edge leaving Mark Step: split streams (a state saved mid-edit), so the edge Mark Step: split streams to Split Streams is restored here under the id scE6 (44 edges); without it the nodes after Split Streams could not be reached. Six node positions moved (Begin Command, the four Remove nodes and Fail Flow (bad audio)). Every other node setting is as before.
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
+// Synced to Bob's live "Controller (v20)" on 2026-12-16 (the version is stamped on at build, so the name here stays plain). Compared with the 2026-12-09 template: 33 nodes and 46 edges (were 31 and 44). New: "Vaildate source bitrate" (Check CBR Source, Without MediaInfo = fail, mode left at narrow) and "Fail Flow (bad video)". "Already re-encoded?" outputs 2 and 3 now go to the CBR check instead of straight to Require English Audio; the CBR check's output 1 goes to Require English Audio and its output 2 to Fail Flow (bad video). Check Audio Dropouts moved from before "Mark Step: clean streams" to straight after Split Streams (Source = audioSubs, so it reads the split audio+subs file), then Detect H.264 SEI/SPS Splice; Require English Audio and Repair Language Tags output 1 now go to "Mark Step: clean streams". Fail Flow nodes carry their reasons (the live text "Aduio has dropouts or is completely silent" and the trailing space in "Source bitrate has signature of a fake video " are kept as they are live). Most node positions moved.
 const details = () => ({
     "_id": "bdelima/Controller",
     "name": "Controller",
@@ -36,14 +37,14 @@ const details = () => ({
         "sourceRepo": "Local",
         "pluginName": "markStep",
         "version": "1.0.0",
-        "id": "D3gahWJ3J",
-        "position": {
-          "x": 612,
-          "y": 24
-        },
-        "fpEnabled": true,
         "inputsDB": {
           "label": "controller-clean-streams"
+        },
+        "fpEnabled": true,
+        "id": "D3gahWJ3J",
+        "position": {
+          "x": 540,
+          "y": 24
         }
       },
       {
@@ -192,7 +193,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scRequireEng",
         "position": {
-          "x": 348,
+          "x": 312,
           "y": 12
         }
       },
@@ -204,8 +205,11 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scFailNoEng",
         "position": {
-          "x": 396,
+          "x": 360,
           "y": 156
+        },
+        "inputsDB": {
+          "reason": "No english audio tracks found"
         }
       },
       {
@@ -216,7 +220,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scBegin",
         "position": {
-          "x": 612,
+          "x": 540,
           "y": 60
         }
       },
@@ -234,7 +238,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scRemoveImages",
         "position": {
-          "x": 612,
+          "x": 540,
           "y": 108
         }
       },
@@ -252,7 +256,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scRemoveAudio",
         "position": {
-          "x": 612,
+          "x": 540,
           "y": 156
         }
       },
@@ -267,7 +271,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scRemoveUntagged",
         "position": {
-          "x": 612,
+          "x": 540,
           "y": 204
         }
       },
@@ -285,7 +289,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scRemoveSubs",
         "position": {
-          "x": 612,
+          "x": 540,
           "y": 240
         }
       },
@@ -301,8 +305,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scSplit",
         "position": {
-          "x": 828,
-          "y": 72
+          "x": 744,
+          "y": -132
         }
       },
       {
@@ -316,8 +320,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scDetectSplice",
         "position": {
-          "x": 828,
-          "y": 108
+          "x": 780,
+          "y": 120
         }
       },
       {
@@ -328,8 +332,8 @@ const details = () => ({
         "fpEnabled": true,
         "id": "scFixSplice",
         "position": {
-          "x": 828,
-          "y": 180
+          "x": 816,
+          "y": 192
         }
       },
       {
@@ -340,7 +344,7 @@ const details = () => ({
         "fpEnabled": true,
         "id": "AmdPMw1wc",
         "position": {
-          "x": 372,
+          "x": 336,
           "y": 84
         }
       },
@@ -365,24 +369,24 @@ const details = () => ({
         "sourceRepo": "Community",
         "pluginName": "onFlowError",
         "version": "1.0.0",
+        "fpEnabled": true,
         "id": "XGPvyYFGY",
         "position": {
-          "x": 804,
+          "x": 780,
           "y": -312
-        },
-        "fpEnabled": true
+        }
       },
       {
         "name": "Require Review",
         "sourceRepo": "Community",
         "pluginName": "requireReview",
         "version": "1.0.0",
+        "fpEnabled": true,
         "id": "G8TWjAe7f",
         "position": {
-          "x": 804,
+          "x": 780,
           "y": -276
-        },
-        "fpEnabled": true
+        }
       },
       {
         "name": "Fail av1",
@@ -404,26 +408,29 @@ const details = () => ({
         "sourceRepo": "Community",
         "pluginName": "failFlow",
         "version": "1.0.0",
+        "fpEnabled": true,
         "id": "9DRcsGkDu",
         "position": {
-          "x": 144,
-          "y": -204
+          "x": 216,
+          "y": -72
         },
-        "fpEnabled": true
+        "inputsDB": {
+          "reason": "Reject AV1 sources"
+        }
       },
       {
         "name": "Already re-encoded?",
         "sourceRepo": "Local",
         "pluginName": "checkEncodeTags",
         "version": "1.0.0",
-        "id": "fWxAr7mLl",
-        "position": {
-          "x": 624,
-          "y": -180
-        },
-        "fpEnabled": true,
         "inputsDB": {
           "encodedWhen": "TDARR_ENCODE_TRAIL"
+        },
+        "fpEnabled": true,
+        "id": "fWxAr7mLl",
+        "position": {
+          "x": 552,
+          "y": -204
         }
       },
       {
@@ -431,26 +438,27 @@ const details = () => ({
         "sourceRepo": "Community",
         "pluginName": "processedAdd",
         "version": "1.0.0",
+        "fpEnabled": true,
         "id": "gblu0JCso",
         "position": {
-          "x": 540,
-          "y": -276
-        },
-        "fpEnabled": true
+          "x": 552,
+          "y": -264
+        }
       },
       {
         "name": "Check Audio Dropouts",
         "sourceRepo": "Local",
         "pluginName": "checkAudioDropouts",
         "version": "1.0.0",
-        "id": "oqXeAMr5R",
-        "position": {
-          "x": 612,
-          "y": -36
+        "inputsDB": {
+          "minEdgeStep": "0.5",
+          "source": "audioSubs"
         },
         "fpEnabled": true,
-        "inputsDB": {
-          "minEdgeStep": "0.5"
+        "id": "oqXeAMr5R",
+        "position": {
+          "x": 744,
+          "y": -48
         }
       },
       {
@@ -458,26 +466,59 @@ const details = () => ({
         "sourceRepo": "Community",
         "pluginName": "failFlow",
         "version": "1.0.0",
+        "fpEnabled": true,
         "id": "Gg5H3UMPN",
         "position": {
-          "x": 804,
-          "y": -36
+          "x": 816,
+          "y": 12
         },
-        "fpEnabled": true
+        "inputsDB": {
+          "reason": "Aduio has dropouts or is completely silent"
+        }
       },
       {
         "name": "Mark Step: split streams",
         "sourceRepo": "Local",
         "pluginName": "markStep",
         "version": "1.0.0",
+        "inputsDB": {
+          "label": "controller-split-streams"
+        },
+        "fpEnabled": true,
         "id": "APpn_V53M",
         "position": {
-          "x": 828,
-          "y": 36
+          "x": 744,
+          "y": -168
+        }
+      },
+      {
+        "name": "Vaildate source bitrate",
+        "sourceRepo": "Local",
+        "pluginName": "checkCbrSource",
+        "version": "1.0.0",
+        "id": "DPV_bNbRj",
+        "position": {
+          "x": 552,
+          "y": -132
         },
         "fpEnabled": true,
         "inputsDB": {
-          "label": "controller-split-streams"
+          "withoutMediaInfo": "fail"
+        }
+      },
+      {
+        "name": "Fail Flow (bad video)",
+        "sourceRepo": "Community",
+        "pluginName": "failFlow",
+        "version": "1.0.0",
+        "id": "-94d7ZDlK",
+        "position": {
+          "x": 540,
+          "y": -36
+        },
+        "fpEnabled": true,
+        "inputsDB": {
+          "reason": "Source bitrate has signature of a fake video "
         }
       }
     ],
@@ -602,13 +643,6 @@ const details = () => ({
         "id": "LVe7-orLH"
       },
       {
-        "source": "scSplit",
-        "sourceHandle": "1",
-        "target": "scDetectSplice",
-        "targetHandle": null,
-        "id": "scSplitToDetect"
-      },
-      {
         "source": "scDetectSplice",
         "sourceHandle": "1",
         "target": "scFixSplice",
@@ -722,38 +756,10 @@ const details = () => ({
       },
       {
         "source": "fWxAr7mLl",
-        "sourceHandle": "2",
-        "target": "scRequireEng",
-        "targetHandle": null,
-        "id": "_pTZtGZ2r"
-      },
-      {
-        "source": "fWxAr7mLl",
-        "sourceHandle": "3",
-        "target": "scRequireEng",
-        "targetHandle": null,
-        "id": "T6MW7iXeX"
-      },
-      {
-        "source": "fWxAr7mLl",
         "sourceHandle": "1",
         "target": "gblu0JCso",
         "targetHandle": null,
         "id": "1zPVeWOGc"
-      },
-      {
-        "source": "scRequireEng",
-        "sourceHandle": "1",
-        "target": "oqXeAMr5R",
-        "targetHandle": null,
-        "id": "U7sWE5VM3"
-      },
-      {
-        "source": "AmdPMw1wc",
-        "sourceHandle": "1",
-        "target": "oqXeAMr5R",
-        "targetHandle": null,
-        "id": "ZDu7zWfEI"
       },
       {
         "source": "oqXeAMr5R",
@@ -777,18 +783,67 @@ const details = () => ({
         "id": "scE6"
       },
       {
-        "source": "oqXeAMr5R",
-        "sourceHandle": "1",
-        "target": "D3gahWJ3J",
-        "targetHandle": null,
-        "id": "lSQKRftYl"
-      },
-      {
         "source": "D3gahWJ3J",
         "sourceHandle": "1",
         "target": "scBegin",
         "targetHandle": null,
         "id": "lKV0GRAjP"
+      },
+      {
+        "source": "scRequireEng",
+        "sourceHandle": "1",
+        "target": "D3gahWJ3J",
+        "targetHandle": null,
+        "id": "h5B6RDK2m"
+      },
+      {
+        "source": "AmdPMw1wc",
+        "sourceHandle": "1",
+        "target": "D3gahWJ3J",
+        "targetHandle": null,
+        "id": "jMuD7PtiW"
+      },
+      {
+        "source": "scSplit",
+        "sourceHandle": "1",
+        "target": "oqXeAMr5R",
+        "targetHandle": null,
+        "id": "wDr0mltK4"
+      },
+      {
+        "source": "oqXeAMr5R",
+        "sourceHandle": "1",
+        "target": "scDetectSplice",
+        "targetHandle": null,
+        "id": "f0wePbt8w"
+      },
+      {
+        "source": "fWxAr7mLl",
+        "sourceHandle": "2",
+        "target": "DPV_bNbRj",
+        "targetHandle": null,
+        "id": "A7n3EyG39"
+      },
+      {
+        "source": "fWxAr7mLl",
+        "sourceHandle": "3",
+        "target": "DPV_bNbRj",
+        "targetHandle": null,
+        "id": "Vitfzfh0F"
+      },
+      {
+        "source": "DPV_bNbRj",
+        "sourceHandle": "1",
+        "target": "scRequireEng",
+        "targetHandle": null,
+        "id": "4b2JbtsnK"
+      },
+      {
+        "source": "DPV_bNbRj",
+        "sourceHandle": "2",
+        "target": "-94d7ZDlK",
+        "targetHandle": null,
+        "id": "FP7bAi-DE"
       }
     ]
   });
