@@ -1,0 +1,18 @@
+# air-date.properties for the bdelima/sonarr image. Put it in the /config folder and restart the container.
+#
+# Rejects a release that was published more than BufferHours before the air date Sonarr has for any episode in it.
+# Fake torrents for episodes that have not aired yet are published days ahead; real releases show up around the air
+# date. Without this file, or without a BufferHours line, nothing changes versus upstream.
+#
+# BufferHours: a whole number >= 0. A release published up to this many hours before the air date is still accepted,
+# one published earlier is rejected (0 = nothing before the air date). If Sonarr shows 12:00am as a show's air time,
+# a service that releases the evening before the air date needs a buffer large enough to cover that.
+#BufferHours=8
+
+# RejectWithoutAirDate: true or false, default false. An episode with no air date (TBA) is accepted unless this is true.
+#RejectWithoutAirDate=false
+
+# The release date is the indexer's publish date for the release, not the time Sonarr grabbed it. A release with no
+# publish date is accepted. The rejection reads "Release published ... is more than N hours before the air date ...".
+#
+# This applies to every series; there is no per-series or per-tag setting. It is read once at start.
