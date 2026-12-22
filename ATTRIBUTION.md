@@ -24,6 +24,9 @@ applies. Everything below keeps its own license and copyright; nothing here reli
 - **License:** GPL-3.0
 - **How it's used:** same as Radarr, with the patches in `sonarr/patches/`. **This is a modified
   version of Sonarr.**
+  `sonarr/patches/08-air-date-buffer.patch` adds a check that behaves like the "Reject Unaired Releases" option in
+  Sonarr's own Release Profiles (Sonarr/Sonarr PR #8401, GPL-3.0, not in a v4 release yet); the code is written for
+  this repository and reads its buffer from a properties file instead.
 
 ## Lidarr
 

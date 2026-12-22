@@ -1,0 +1,218 @@
+diff --git a/src/NzbDrone.Core/DecisionEngine/DownloadRejectionReason.cs b/src/NzbDrone.Core/DecisionEngine/DownloadRejectionReason.cs
+index 09b21dc..3f85e7a 100644
+--- a/src/NzbDrone.Core/DecisionEngine/DownloadRejectionReason.cs
++++ b/src/NzbDrone.Core/DecisionEngine/DownloadRejectionReason.cs
+@@ -73,5 +73,6 @@ public enum DownloadRejectionReason
+     DiskCustomFormatCutoffMet,
+     DiskCustomFormatScore,
+     DiskCustomFormatScoreIncrement,
+-    DiskUpgradesNotAllowed
++    DiskUpgradesNotAllowed,
++    BeforeAirDate
+ }
+diff --git a/src/NzbDrone.Core/DecisionEngine/Specifications/AirDateBufferSpecification.cs b/src/NzbDrone.Core/DecisionEngine/Specifications/AirDateBufferSpecification.cs
+new file mode 100644
+index 0000000..beb1d02
+--- /dev/null
++++ b/src/NzbDrone.Core/DecisionEngine/Specifications/AirDateBufferSpecification.cs
+@@ -0,0 +1,200 @@
++using System;
++using System.Globalization;
++using System.IO;
++using NLog;
++using NzbDrone.Common.EnvironmentInfo;
++using NzbDrone.Core.IndexerSearch.Definitions;
++using NzbDrone.Core.Parser.Model;
++
++namespace NzbDrone.Core.DecisionEngine.Specifications
++{
++    // Rejects a release that was published more than BufferHours before the air date of any episode it holds.
++    // Fake torrents for episodes that have not aired yet are the reason: they are published days ahead, a real
++    // release shows up around the air date.
++    //
++    // Configured by air-date.properties in the app data folder (/config in the container images):
++    //     BufferHours=8
++    //     RejectWithoutAirDate=false
++    //     # comment      ! comment      (blank lines are ignored)
++    //
++    // BufferHours: a whole number >= 0. A release published up to this many hours before the episode's air date is
++    //      still accepted; one published earlier is rejected. 0 means nothing before the air date. Without this
++    //      line (or without the file) the check is off and nothing changes versus upstream.
++    // RejectWithoutAirDate: true or false, default false. An episode with no air date (TBA) is accepted unless this
++    //      is true.
++    //
++    // A line that cannot be used is logged as a warning and ignored; the rest of the file still applies, and a
++    // BufferHours line that cannot be used leaves the check off. The file is read once, when the application starts.
++    //
++    // The air date is the one Sonarr stores (UTC), the release date is the indexer's publish date for the release
++    // (not the time the release was grabbed). A release with no publish date is accepted.
++    //
++    // Added by bdelima/arr-images; not part of upstream. Upstream's own option, "Reject Unaired Releases" on a
++    // Release Profile (Sonarr/Sonarr PR #8401), is not in a v4 release yet; once one has it, this patch can go.
++    public class AirDateBufferSpecification : IDownloadDecisionEngineSpecification
++    {
++        public const string FileName = "air-date.properties";
++
++        // Keeps the arithmetic far from DateTime's limits; ten years is more than any real buffer.
++        public const int MaxBufferHours = 24 * 365 * 10;
++
++        private readonly Logger _logger;
++        private readonly int? _bufferHours;
++        private readonly bool _rejectWithoutAirDate;
++
++        public AirDateBufferSpecification(IAppFolderInfo appFolderInfo, Logger logger)
++        {
++            _logger = logger;
++
++            var settings = ReadSettings(Path.Combine(appFolderInfo.AppDataFolder, FileName), logger);
++
++            _bufferHours = settings.BufferHours;
++            _rejectWithoutAirDate = settings.RejectWithoutAirDate;
++
++            if (_bufferHours.HasValue)
++            {
++                logger.Info("{0}: releases published more than {1} hours before an episode's air date are rejected{2}",
++                    FileName,
++                    _bufferHours.Value,
++                    _rejectWithoutAirDate ? "; releases for an episode with no air date are rejected too" : string.Empty);
++            }
++        }
++
++        public SpecificationPriority Priority => SpecificationPriority.Default;
++        public RejectionType Type => RejectionType.Permanent;
++
++        public virtual DownloadSpecDecision IsSatisfiedBy(RemoteEpisode subject, SearchCriteriaBase searchCriteria)
++        {
++            if (!_bufferHours.HasValue)
++            {
++                return DownloadSpecDecision.Accept();
++            }
++
++            var publishDate = subject.Release.PublishDate;
++
++            if (subject.Episodes == null)
++            {
++                return DownloadSpecDecision.Accept();
++            }
++
++            foreach (var episode in subject.Episodes)
++            {
++                var message = Evaluate(publishDate, episode.AirDateUtc, _bufferHours.Value, _rejectWithoutAirDate);
++
++                if (message != null)
++                {
++                    _logger.Debug("{0} (episode {1}x{2})", message, episode.SeasonNumber, episode.EpisodeNumber);
++
++                    return DownloadSpecDecision.Reject(DownloadRejectionReason.BeforeAirDate, "{0}", message);
++                }
++            }
++
++            return DownloadSpecDecision.Accept();
++        }
++
++        // Returns null when the release is acceptable, otherwise the reason it is not.
++        internal static string Evaluate(DateTime publishDate, DateTime? airDateUtc, int bufferHours, bool rejectWithoutAirDate)
++        {
++            if (publishDate == default(DateTime))
++            {
++                return null;
++            }
++
++            if (!airDateUtc.HasValue)
++            {
++                return rejectWithoutAirDate ? "The episode has no air date" : null;
++            }
++
++            var earliest = airDateUtc.Value.AddHours(-bufferHours);
++
++            if (publishDate < earliest)
++            {
++                return string.Format(
++                    CultureInfo.InvariantCulture,
++                    "Release published {0:yyyy-MM-dd HH:mm} UTC is more than {1} hours before the air date {2:yyyy-MM-dd HH:mm} UTC",
++                    publishDate,
++                    bufferHours,
++                    airDateUtc.Value);
++            }
++
++            return null;
++        }
++
++        internal sealed class Settings
++        {
++            public int? BufferHours { get; set; }
++            public bool RejectWithoutAirDate { get; set; }
++        }
++
++        internal static Settings ReadSettings(string path, Logger logger)
++        {
++            var settings = new Settings();
++
++            if (!File.Exists(path))
++            {
++                logger.Info("No {0} in {1}: releases are not checked against air dates", FileName, Path.GetDirectoryName(path));
++                return settings;
++            }
++
++            string[] lines;
++
++            try
++            {
++                lines = File.ReadAllLines(path);
++            }
++            catch (Exception ex)
++            {
++                logger.Warn(ex, "Could not read {0}; releases are not checked against air dates", path);
++                return settings;
++            }
++
++            for (var i = 0; i < lines.Length; i++)
++            {
++                var line = lines[i].Trim();
++
++                if (line.Length == 0 || line[0] == '#' || line[0] == '!')
++                {
++                    continue;
++                }
++
++                var separator = line.IndexOf('=');
++
++                if (separator <= 0)
++                {
++                    logger.Warn("{0} line {1} ignored: expected Key=value", FileName, i + 1);
++                    continue;
++                }
++
++                var key = line.Substring(0, separator).Trim();
++                var value = line.Substring(separator + 1).Trim();
++
++                if (key.Equals("BufferHours", StringComparison.OrdinalIgnoreCase))
++                {
++                    if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var hours) || hours > MaxBufferHours)
++                    {
++                        logger.Warn("{0} line {1} ignored: '{2}' is not a whole number of hours from 0 to {3}; the air date check stays off", FileName, i + 1, value, MaxBufferHours);
++                        continue;
++                    }
++
++                    settings.BufferHours = hours;
++                }
++                else if (key.Equals("RejectWithoutAirDate", StringComparison.OrdinalIgnoreCase))
++                {
++                    if (!bool.TryParse(value, out var reject))
++                    {
++                        logger.Warn("{0} line {1} ignored: '{2}' is not true or false", FileName, i + 1, value);
++                        continue;
++                    }
++
++                    settings.RejectWithoutAirDate = reject;
++                }
++                else
++                {
++                    logger.Warn("{0} line {1} ignored: unknown key '{2}' (known: BufferHours, RejectWithoutAirDate)", FileName, i + 1, key);
++                }
++            }
++
++            return settings;
++        }
++    }
++}

@@ -144,6 +144,30 @@ top of that method. It works like the above, with these differences:
   They can be set from the league's tag selector in the web UI. No league tags, no such event/league, or a lookup error
   sends no tags (the validator's default library); it never blocks an import.
 
+## Air date buffer (Sonarr)
+
+Fake torrents for episodes that have not aired yet are published days ahead; real releases show up around the air
+date. `bdelima/sonarr` can reject a release that was published too long before the air date of its episode. It is
+**off** until you configure it.
+
+Put `air-date.properties` in Sonarr's `/config` folder and restart the container (example:
+[`sonarr/air-date.properties.example`](sonarr/air-date.properties.example)):
+
+| Property | Default | Meaning |
+|---|---|---|
+| `BufferHours` | none (check off) | A whole number >= 0. A release published up to this many hours before the air date is accepted, one published earlier is rejected. |
+| `RejectWithoutAirDate` | `false` | Also reject a release for an episode that has no air date (TBA). Only applies when `BufferHours` is set. |
+
+- The comparison uses the indexer's publish date, not the time Sonarr grabbed the release. A release with no publish
+  date is accepted.
+- It applies to every series; there is no per-series or per-tag setting. A release holding several episodes is
+  rejected if any one of them is too early.
+- If Sonarr lists a show as airing at 12:00am and the service releases the evening before, use a larger buffer.
+- The file is read once, at start. A line that cannot be used is logged as a warning and ignored.
+- Sonarr's own version of this ("Reject Unaired Releases" on a Release Profile,
+  [Sonarr PR #8401](https://github.com/Sonarr/Sonarr/pull/8401)) is not in a v4 release yet. Once one has it, patch 08
+  can be dropped and that setting used instead.
+
 ## Finding a Tdarr library id
 
 `TDARR_LIBRARY_ID`, the values in `TDARR_LIBRARY_MAP` and the `library` field of the process API all take a Tdarr **library
@@ -776,6 +800,8 @@ is LinuxServer's, unchanged.
 9. **`07-preimport-missing-files.patch` (Sonarr, Radarr) and `sportarr/patches/05-preimport-missing-files.patch`** let a
    torrent that qBittorrent reports as missing files be imported from the validator's `path` -- see **Torrents that
    qBittorrent reports as missing files** under [Import validator](#import-validator-tdarr-download-validator) above.
+10. **Sonarr only: `08-air-date-buffer.patch`** adds `AirDateBufferSpecification` and the `BeforeAirDate` rejection
+    reason -- see [Air date buffer](#air-date-buffer-sonarr) above.
 
 ## How the images are built
 
