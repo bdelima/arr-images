@@ -477,6 +477,11 @@ const plugin = async (args) => {
   if (!args.ffmpegPath) fail('Tdarr gave the plugin no ffmpeg path');
   log(`scanning the ${source === 'audioSubs' ? 'audio+subs file' : 'working file'} ${file}`);
 
+  // This step has no frame rate, and the worker list keeps the last one sent (Split Streams' ffmpeg), so zero it.
+  if (typeof args.updateWorker === 'function') {
+    try { args.updateWorker({ fps: 0 }); } catch (e) { /* cosmetic */ }
+  }
+
   // The audio streams: from the file itself, from the probe data Tdarr holds when ffprobe cannot be run (working file only:
   // that data describes the working file).
   let audio;
@@ -518,7 +523,7 @@ const plugin = async (args) => {
           // The worker list shows a percentage, an ETA and size figures. This step has no output file, so the size figures
           // are sent as 0 (as Run VMAF and the Dolby Vision steps do), and the ETA is the time spent so far scaled by the
           // share still to do, sent from 2% on because the first percent is too early to project from.
-          const update = { percentage, outputFileSizeInGbytes: 0, estSize: 0 };
+          const update = { percentage, fps: 0, outputFileSizeInGbytes: 0, estSize: 0 };
           if (percentage >= 2) update.ETA = etaClock(((Date.now() - startedAt) / 1000) * ((100 - percentage) / percentage));
           args.updateWorker(update);
         } catch (e) { /* cosmetic */ }
