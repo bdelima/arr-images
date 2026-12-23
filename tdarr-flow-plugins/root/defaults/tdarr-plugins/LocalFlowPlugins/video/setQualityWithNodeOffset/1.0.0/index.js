@@ -29,8 +29,10 @@
  *    bitrate (Flow Variable tdarrSourceVideoKbps) and, from an ffprobe packet scan that reads sizes without decoding, its
  *    peak (tdarrSourcePeakKbps): the busiest window of "Peak window seconds" (default 2), at "Peak percentile" (default
  *    100 = the busiest). Tag Output Metadata writes them as TDARR_SOURCE_VIDEO_KBPS and TDARR_SOURCE_PEAK_KBPS. Neither
- *    value changes the encode any more. If the scan cannot be done (no ffprobe, timeout, unreadable output, file shorter
- *    than three windows) the peak is not recorded and the job log says so. This runs for every encoder, not only QSV.
+ *    value changes the encode any more. When Split Streams (ffmpeg) left a video packet list (Flow Variable
+ *    videoPacketList) the peak comes from that list and the file is not read. If the peak cannot be measured (no ffprobe,
+ *    timeout, unreadable output, file shorter than three windows) it is not recorded and the job log says so. This runs for
+ *    every encoder, not only QSV.
  *
  * The source average comes from the stream object Set Video Encoder is working on (stream bit_rate, or the BPS /
  * NUMBER_OF_BYTES + DURATION tags), with the container bitrate minus audio as a last resort.
@@ -250,6 +252,44 @@ const makeWindowCollector = (windowSeconds) => {
   };
 };
 
+/**
+ * The same window statistics from the packet list Split Streams (ffmpeg) wrote (ffmpeg -f framecrc: a "#tb 0: 1/1000" header,
+ * then "stream, dts, pts, duration, size, checksum[, ...]" per packet). Returns what scanSourcePeak returns, or { error }.
+ */
+const readPacketList = ({ file, windowSeconds, percentile }) => {
+  const started = Date.now();
+  let text;
+  try {
+    text = require('fs').readFileSync(file, 'utf8');
+  } catch (e) {
+    return { error: e.code === 'ENOENT' ? 'not found' : e.message };
+  }
+  const tb = /^#tb 0: (\d+)\/(\d+)\s*$/m.exec(text);
+  if (!tb || !(Number(tb[2]) > 0)) return { error: 'no time base in it' };
+  const unit = Number(tb[1]) / Number(tb[2]);
+  const collector = makeWindowCollector(windowSeconds);
+  let lines = 0;
+  let bad = 0;
+  text.split('\n').forEach((line) => {
+    if (!line.trim() || line.startsWith('#')) return;
+    lines += 1;
+    const parts = line.split(',');
+    // a missing pts is printed as the smallest 64 bit number
+    let ticks = Number(parts[2]);
+    if (!(ticks > -1e15)) ticks = Number(parts[1]);
+    const size = Number(parts[4]);
+    if (!(ticks > -1e15) || !(size >= 0)) {
+      bad += 1;
+      return;
+    }
+    collector.feed(ticks * unit, size);
+  });
+  if (lines === 0 || bad > lines * 0.01) return { error: `unreadable (${bad} of ${lines} lines could not be parsed)` };
+  const stats = collector.result(percentile);
+  if (!stats) return { error: 'the stream is shorter than three windows' };
+  return { ...stats, seconds: (Date.now() - started) / 1000 };
+};
+
 // Possible ffprobe names, most likely first. The node's ffmpeg is "tdarr-ffmpeg" or a path to an "ffmpeg", so
 // its sibling "ffprobe" is tried first. Each is tried in turn; one that is not there is skipped.
 const ffprobeCandidates = (ffmpegPath) => {
@@ -391,24 +431,41 @@ const plugin = async (args) => {
         const sourceKbps = bps / 1000;
         args.variables.user.tdarrSourceVideoKbps = String(Math.round(sourceKbps));
         const window = peakWindowSeconds > 0 ? peakWindowSeconds : 2;
-        // eslint-disable-next-line no-await-in-loop
-        const scan = await scanSourcePeak({
-          ffmpegPath: args.ffmpegPath,
-          file: args.inputFileObj._id,
-          streamIndex: stream.index,
-          windowSeconds: window,
-          percentile: peakPercentile >= 0 ? peakPercentile : 100,
-          timeoutMs: (peakScanTimeoutSeconds > 0 ? peakScanTimeoutSeconds : 300) * 1000,
-          env,
-          spawn,
-        });
+        const percentile = peakPercentile >= 0 ? peakPercentile : 100;
+        // Split Streams' packet list when there is one, else read the file
+        let scan;
+        const listFile = String(args.variables.user.videoPacketList || '');
+        if (listFile) {
+          scan = readPacketList({ file: listFile, windowSeconds: window, percentile });
+          if (scan.error) {
+            args.jobLog(`Set Quality With Node Offset: the video packet list ${listFile} cannot be used (${scan.error}), reading `
+              + 'the file instead');
+          }
+        }
+        const fromList = scan !== undefined && !scan.error;
+        if (!fromList) {
+          // eslint-disable-next-line no-await-in-loop
+          scan = await scanSourcePeak({
+            ffmpegPath: args.ffmpegPath,
+            file: args.inputFileObj._id,
+            streamIndex: stream.index,
+            windowSeconds: window,
+            percentile,
+            timeoutMs: (peakScanTimeoutSeconds > 0 ? peakScanTimeoutSeconds : 300) * 1000,
+            env,
+            spawn,
+          });
+        }
         if (scan.error) {
           args.jobLog(`Set Quality With Node Offset: source video ${Math.round(sourceKbps)} kbps (${source}); could not `
             + `measure the source peak (${scan.error}), so no peak is recorded`);
         } else {
           args.variables.user.tdarrSourcePeakKbps = String(Math.round(scan.peakKbps));
-          args.jobLog(`Set Quality With Node Offset: source video ${Math.round(sourceKbps)} kbps (${source}); scanned `
-            + `${scan.packets} packets with ${scan.tool} in ${scan.seconds.toFixed(1)} s: average `
+          const how = fromList
+            ? `read ${scan.packets} packet sizes from the list Split Streams wrote`
+            : `scanned ${scan.packets} packets with ${scan.tool}`;
+          args.jobLog(`Set Quality With Node Offset: source video ${Math.round(sourceKbps)} kbps (${source}); ${how} `
+            + `in ${scan.seconds.toFixed(1)} s: average `
             + `${Math.round(scan.averageKbps)} kbps, peak ${Math.round(scan.peakKbps)} kbps (percentile `
             + `${peakPercentile} of ${scan.windows} windows of ${window} s)`);
         }

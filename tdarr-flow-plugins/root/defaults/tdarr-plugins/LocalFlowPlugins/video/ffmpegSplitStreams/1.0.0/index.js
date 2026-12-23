@@ -27,6 +27,11 @@
  * The path of the video-only file is also stored in the Flow Variable user.videoOnlySource, so the Validator can score the
  * encode against it (Run VMAF Quality Check, Reference file) instead of against the much larger original.
  *
+ * Video packet list. The same command has a third output, -f framecrc, that lists every video packet's timestamp and size. Its
+ * path is stored in the Flow Variable user.videoPacketList, and Set Quality With Node Offset measures the source's peak bitrate
+ * from it instead of reading the whole video again (over the network, on an encode node). Not for AVI input. If ffmpeg fails with
+ * the list in the command, the command is run again without it, so the list can never be what fails a file.
+ *
  * Assumed audio language. When Repair Language Tags leaves the Flow Variable user.assumedAudioLanguage (a container that cannot hold a
  * language, such as AVI, with one audio track it assumed to be in that language), the one kept audio stream, if it has no language of
  * its own, is tagged with that language in the audio+subs file, in this same copy.
@@ -271,17 +276,20 @@ const plugin = async (args) => {
 
   // Input flags: none, except -fflags +genpts for the AVI retry (see AVI input with unset timestamps at the top of the file)
   let inputFlags = [];
+  const isAvi = String((args.inputFileObj && args.inputFileObj.ffProbeData && args.inputFileObj.ffProbeData.format
+    && args.inputFileObj.ffProbeData.format.format_name) || '').toLowerCase().split(',').map((f) => f.trim()).includes('avi')
+    || String((args.inputFileObj && args.inputFileObj.container) || '').toLowerCase() === 'avi';
+  // See Video packet list at the top of the file; '' when none is written
+  let packetList = isAvi ? '' : `${outDir}/video-packets.framecrc`;
   const buildSpawnArgs = () => [
     '-hide_banner', '-nostdin', '-y', '-stats', '-loglevel', 'warning',
     ...inputFlags, '-i', workingFile,
     '-map', `0:${video.index}`, '-c', 'copy', '-default_mode', defaultMode, videoOut,
     ...kept.flatMap((s) => ['-map', `0:${s.index}`]),
     '-c', 'copy', ...convert, ...languageArgs, '-map_chapters', '0', '-default_mode', defaultMode, audioSubsTmp,
+    ...(packetList ? ['-map', `0:${video.index}`, '-c', 'copy', '-f', 'framecrc', packetList] : []),
   ];
   const spawnArgs = buildSpawnArgs();
-  const isAvi = String((args.inputFileObj && args.inputFileObj.ffProbeData && args.inputFileObj.ffProbeData.format
-    && args.inputFileObj.ffProbeData.format.format_name) || '').toLowerCase().split(',').map((f) => f.trim()).includes('avi')
-    || String((args.inputFileObj && args.inputFileObj.container) || '').toLowerCase() === 'avi';
 
   args.jobLog(`Split Streams (ffmpeg): ${workingFile}`);
   args.jobLog(`  video-only file (becomes the working file): ${describe(video)} -> ${videoOut}`);
@@ -405,6 +413,15 @@ const plugin = async (args) => {
   let audioSubsRenamed = false;
   try {
     let first = await runFfmpeg(spawnArgs);
+    if (packetList && first.res.cliExitCode !== 0 && !first.cli.cancelled) {
+      args.jobLog('Split Streams (ffmpeg): the copy failed; removing the partly written files and running it again without the video '
+        + 'packet list');
+      [videoOut, audioSubsTmp, packetList].forEach(removeQuietly);
+      packetList = '';
+      const plainArgs = buildSpawnArgs();
+      args.jobLog(`Split Streams (ffmpeg): ${ffmpeg} ${plainArgs.join(' ')}`);
+      first = await runFfmpeg(plainArgs);
+    }
     if (isAvi && first.res.cliExitCode !== 0 && !first.cli.cancelled && first.unsetTimestamps > 0) {
       args.jobLog('Split Streams (ffmpeg): the AVI gave packets without timestamps and the copy failed; removing the partly written files '
         + 'and running the command again with -fflags +genpts');
@@ -432,6 +449,7 @@ const plugin = async (args) => {
     removeQuietly(videoFix);
     removeQuietly(audioSubsTmp);
     if (audioSubsRenamed) removeQuietly(audioSubsOut);
+    if (packetList) removeQuietly(packetList);
     args.jobLog(`Split Streams (ffmpeg): failed, the partly written files were removed: ${e.message}`);
     throw e;
   }
@@ -449,6 +467,7 @@ const plugin = async (args) => {
   args.variables.user.videoOnlySource = videoOut;
   args.variables.user.audioSubsFile = audioSubsOut;
   args.variables.user.h264SeiOverread = seiOverreads;
+  args.variables.user.videoPacketList = packetList && fs.existsSync(packetList) ? packetList : '';
   if (seiOverreads > 0) {
     args.jobLog(`Split Streams (ffmpeg): ffmpeg gave ${seiOverreads} "SEI type N overread" warning(s) while copying the video `
       + '(Flow Variable h264SeiOverread); Detect H.264 SEI/SPS Splice can use this to look for a spliced-in segment');
