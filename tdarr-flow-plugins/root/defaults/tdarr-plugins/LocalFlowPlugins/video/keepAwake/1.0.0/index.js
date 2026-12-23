@@ -29,6 +29,10 @@
  *
  * Windows: the helper is a hidden PowerShell that calls SetThreadExecutionState every 5 seconds. The state belongs to the
  * thread that sets it, so it must be a process that stays alive; when the process ends, so does the request.
+ * It cannot be spawned detached: Node then starts it with no console, and PowerShell exits at once with code 0 without
+ * running the script. It cannot be an ordinary child either: Node ends those when the process that started them ends. So
+ * the plugin runs a short launcher PowerShell as an ordinary child, and the launcher starts the helper with a console of
+ * its own and no window. The launcher waits a few seconds and exits non-zero if the helper has already ended.
  *
  * If the helper cannot start, the plugin logs it and carries on without holding anything.
  *
@@ -98,6 +102,14 @@ const details = () => ({
 });
 
 const STARTUP_CHECK_MS = 2000;
+// Windows: how long the launcher watches the helper, and how long the step waits for the launcher.
+const WINDOWS_WATCH_MS = 3000;
+const LAUNCHER_TIMEOUT_MS = 30000;
+// What the Windows helper's exit codes mean, for the job log.
+const WINDOWS_EXIT_REASONS = {
+  3: 'the helper could not see the lease file',
+  4: 'the helper could not load SetThreadExecutionState',
+};
 // How often the helper looks at the lease file (and, on Windows, repeats its request).
 const HELPER_POLL_SECONDS = 5;
 const DEFAULT_MAX_HOLD_MINUTES = 480;
@@ -122,13 +134,28 @@ const modeFor = (platform, inputs) => {
 };
 
 // The PowerShell script the Windows helper runs: hold while the lease file exists and the deadline has not passed.
-const windowsScript = (flags, leasePath, maxSeconds) => 'Add-Type -MemberDefinition '
+const windowsScript = (flags, leasePath, maxSeconds) => `$lease = '${String(leasePath).replace(/'/g, "''")}'; `
+  + 'if (-not (Test-Path -LiteralPath $lease)) { exit 3 }; '
+  + 'try { Add-Type -ErrorAction Stop -MemberDefinition '
   + '\'[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);\' '
-  + '-Name KeepAwake -Namespace Win32; '
-  + `$lease = '${String(leasePath).replace(/'/g, "''")}'; `
+  + '-Name KeepAwake -Namespace Win32 } catch { exit 4 }; '
   + `$end = (Get-Date).AddSeconds(${Number(maxSeconds)}); `
   + 'while ((Test-Path -LiteralPath $lease) -and ((Get-Date) -lt $end)) { '
   + `[Win32.KeepAwake]::SetThreadExecutionState(${flags}) | Out-Null; Start-Sleep -Seconds ${HELPER_POLL_SECONDS} }`;
+
+// -EncodedCommand (UTF-16LE, base64) avoids every quoting problem with the quotes inside a script.
+const powershellArgs = (script) => ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+  Buffer.from(script, 'utf16le').toString('base64')];
+
+// The launcher: starts the helper in its own hidden console, then exits 0 only if the helper is still running.
+const windowsLauncher = (script) => '$ErrorActionPreference = \'Stop\'; '
+  + '$i = New-Object System.Diagnostics.ProcessStartInfo; '
+  + '$i.FileName = \'powershell\'; '
+  + `$i.Arguments = '${powershellArgs(script).join(' ')}'; `
+  + '$i.UseShellExecute = $false; $i.CreateNoWindow = $true; '
+  + '$p = [System.Diagnostics.Process]::Start($i); '
+  + `if ($p.WaitForExit(${WINDOWS_WATCH_MS})) { if ($p.ExitCode -eq 0) { exit 1 }; exit $p.ExitCode }; `
+  + 'exit 0';
 
 // The same loop for Linux and macOS: runs under systemd-inhibit or caffeinate, which hold their request while it runs.
 const SH_LOOP = 'end=$(( $(date +%s) + $2 )); while [ -e "$1" ] && [ "$(date +%s)" -lt "$end" ]; do '
@@ -137,12 +164,11 @@ const SH_LOOP = 'end=$(( $(date +%s) + $2 )); while [ -e "$1" ] && [ "$(date +%s
 // The command that holds the request for a platform and mode until the lease is gone or the deadline passes.
 const helperCommand = (platform, mode, leasePath, maxSeconds) => {
   if (platform === 'win32') {
-    // -EncodedCommand (UTF-16LE, base64) avoids every quoting problem with the quotes inside the script.
-    const encoded = Buffer.from(windowsScript(WINDOWS_FLAGS[mode], leasePath, maxSeconds), 'utf16le').toString('base64');
     return {
       command: 'powershell',
-      args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      args: powershellArgs(windowsLauncher(windowsScript(WINDOWS_FLAGS[mode], leasePath, maxSeconds))),
       what: `Windows SetThreadExecutionState (${mode})`,
+      launcher: true,
     };
   }
   const wait = ['sh', '-c', SH_LOOP, 'sh', leasePath, String(maxSeconds)];
@@ -153,6 +179,36 @@ const helperCommand = (platform, mode, leasePath, maxSeconds) => {
     what: 'systemd-inhibit idle:sleep',
   };
 };
+
+// Runs the Windows launcher to the end. It must not be detached (see the top of this file).
+const runLauncher = (spawn, cmd) => new Promise((resolve) => {
+  let child;
+  try {
+    child = spawn(cmd.command, cmd.args, { stdio: 'ignore', windowsHide: true });
+  } catch (e) {
+    resolve({ ok: false, why: `could not start ${cmd.command}: ${e.message}` });
+    return;
+  }
+  const timer = setTimeout(() => {
+    try { child.kill(); } catch (e) { /* it has ended already */ }
+    resolve({ ok: false, why: `the launcher did not finish within ${LAUNCHER_TIMEOUT_MS / 1000} s` });
+  }, LAUNCHER_TIMEOUT_MS);
+  child.on('error', (e) => {
+    clearTimeout(timer);
+    resolve({ ok: false, why: e.code === 'ENOENT' ? `${cmd.command} was not found` : e.message });
+  });
+  child.on('exit', (code, signal) => {
+    clearTimeout(timer);
+    if (code === 0) resolve({ ok: true });
+    else {
+      resolve({
+        ok: false,
+        why: WINDOWS_EXIT_REASONS[code]
+          || `the helper ended at once (exit code ${code}${signal ? `, signal ${signal}` : ''})`,
+      });
+    }
+  });
+});
 
 // Starts the helper detached, so it outlives this step. Resolves { ok, why } after a short check that it is running.
 const startHelper = async (spawn, cmd) => {
@@ -228,7 +284,7 @@ const start = async (args, log, done) => {
   }
 
   const cmd = helperCommand(args.platform, setting.mode, lease, maxSeconds);
-  const result = await startHelper(require('child_process').spawn, cmd);
+  const result = await (cmd.launcher ? runLauncher : startHelper)(require('child_process').spawn, cmd);
   if (!result.ok) {
     removeFile(fs, lease);
     log(`the helper did not start (${result.why}); not holding anything, carrying on`);
