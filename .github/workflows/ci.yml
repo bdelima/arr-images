@@ -226,3 +226,9 @@ jobs:
 
       - name: Smoke test
         run: tdarr-flow-plugins/smoke-test.sh arr-test/tdarr-flow-plugins:ci
+
+      - name: VMAF frame pairing across containers (real ffmpeg)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+          tdarr-flow-plugins/vmaf-pairing-test.sh
