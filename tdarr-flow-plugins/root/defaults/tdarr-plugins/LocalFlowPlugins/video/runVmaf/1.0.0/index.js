@@ -72,7 +72,10 @@
 // too low (down to 0.00) in a clean encode. Measured on the same two files (S01E08, 32,384 frames): the unchanged graph gave
 // mean 92.822, min 0.000 and 838 frames below 50; with both inputs re-timestamped from the frame number (setpts=N/(fps*TB))
 // it gave mean 96.137, min 73.383 and none below 50. So both inputs are re-timestamped from the frame number at the
-// reference's frame rate before scoring. This assumes the two files hold the same frames in the same order (an encode of the
+// reference's frame rate before scoring. Both are first put on the same timebase (settb=1/<rate numerator>): setpts truncates
+// its result to a whole tick of the input's own timebase, so with an MP4 reference (1/24000, exact) and a Matroska encode
+// (1 ms, rounded down) 23 of every 24 encode frames at 23.976 fps came out early and were paired with the previous reference
+// frame (issue #159: a clean 4K encode scored mean 68.08, min 0; on one timebase, mean 93.99). This assumes the two files hold the same frames in the same order (an encode of the
 // reference, which is what this step is for) and a constant frame rate. The 1 ms rounding is the likely cause, not proven.
 //
 // Frame count: because frames are paired by number, a file with a different number of video frames than the original would be
@@ -439,6 +442,10 @@ const tierOf = (args) => {
     return '';
   }
 };
+
+// The filters that re-timestamp one input from its frame number (rate = { num, den }, e.g. 24000/1001). Both inputs get the
+// same timebase first, so the result does not depend on the container. vmaf-pairing-test.sh runs this text through ffmpeg.
+const retimeFilter = (rate) => `settb=1/${rate.num},setpts=N*${rate.den}`;
 
 // The three quality checks. A score is rounded to a whole number (0.5 rounds up) before it is compared with its minimum, so a
 // score that misses by a fraction of a point passes: 87.87 against a minimum of 88 passes, 87.49 does not. The mean is always
@@ -1043,8 +1050,8 @@ const plugin = async (args) => {
 
   const vmafLog = `${tempDir}/vmaf-${process.pid}-${Date.now()}.json`;
   const modelPart = model === 'default' ? '' : `model=version=${model}:`;
-  // setpts gives both inputs timestamps computed from the frame number, so libvmaf pairs frame N with frame N (see the header)
-  const retime = `setpts=N*${rate.den}/(${rate.num}*TB)`;
+  // gives both inputs identical timestamps computed from the frame number, so libvmaf pairs frame N with frame N (see the header)
+  const retime = retimeFilter(rate);
   // the crop on the CPU path, in front of the file that is cropped (the GPU path crops in the decoder, below)
   const cpuCrop = (side) => (crops[side] ? `crop=${crops.width}:${crops.height}:${crops[side].left}:${crops[side].top},` : '');
   const filter = useGpu
@@ -1227,6 +1234,6 @@ const plugin = async (args) => {
 };
 
 module.exports = {
-  details, plugin, checkScores, parseWorstSeconds, parseWorstCount, clock, findWorstWindows, parseFrameCount, countVideoFrames, planGeometry, planTagGeometry, parseMargins, readGlobalTags, probeVideoGeometry,
+  details, plugin, retimeFilter, checkScores, parseWorstSeconds, parseWorstCount, clock, findWorstWindows, parseFrameCount, countVideoFrames, planGeometry, planTagGeometry, parseMargins, readGlobalTags, probeVideoGeometry,
   CUVID_DECODERS, UNSCORED_TEXT, UNSCORED_TAG_TEXT,
 };
