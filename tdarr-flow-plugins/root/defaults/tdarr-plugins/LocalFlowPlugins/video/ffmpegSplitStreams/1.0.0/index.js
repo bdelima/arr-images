@@ -22,7 +22,9 @@
  * stream that is not marked removed goes to the audio+subs file, in source order. Streams that are removed, attachments
  * (fonts, cover images) and data streams are left out. The title and global tags are not touched here: they are removed
  * by the combine step (mkvmerge --title "" --no-global-tags). Stream language, title and default/forced flags are
- * copied. Chapters are copied into both files (mkvmerge Execute combine keeps one set, checked on a real file).
+ * copied. Each audio and subtitle stream is given its own default flag explicitly: left to itself the ffmpeg command line
+ * tool marks the first stream of a type as default when the file gets two or more of that type and none is flagged.
+ * Chapters are copied into both files (mkvmerge Execute combine takes the set in the audio+subs file).
  *
  * The path of the video-only file is also stored in the Flow Variable user.videoOnlySource, so the Validator can score the
  * encode against it (Run VMAF Quality Check, Reference file) instead of against the much larger original.
@@ -274,6 +276,12 @@ const plugin = async (args) => {
       + `(#${keptAudio[0].index}) has no language: tagging it "${assumedLanguage}" in the audio+subs file`);
   }
 
+  // +default / -default sets or clears that one flag and leaves the other dispositions (forced, hearing impaired, ...) as
+  // copied. Naming any disposition also stops ffmpeg choosing a default itself (see the top of the file).
+  const dispositionArgs = kept.flatMap((s, i) => [
+    `-disposition:${i}`, s.disposition && Number(s.disposition.default) === 1 ? '+default' : '-default',
+  ]);
+
   // Input flags: none, except -fflags +genpts for the AVI retry (see AVI input with unset timestamps at the top of the file)
   let inputFlags = [];
   const isAvi = String((args.inputFileObj && args.inputFileObj.ffProbeData && args.inputFileObj.ffProbeData.format
@@ -286,7 +294,8 @@ const plugin = async (args) => {
     ...inputFlags, '-i', workingFile,
     '-map', `0:${video.index}`, '-c', 'copy', '-default_mode', defaultMode, videoOut,
     ...kept.flatMap((s) => ['-map', `0:${s.index}`]),
-    '-c', 'copy', ...convert, ...languageArgs, '-map_chapters', '0', '-default_mode', defaultMode, audioSubsTmp,
+    '-c', 'copy', ...convert, ...languageArgs, ...dispositionArgs, '-map_chapters', '0', '-default_mode', defaultMode,
+    audioSubsTmp,
     ...(packetList ? ['-map', `0:${video.index}`, '-c', 'copy', '-f', 'framecrc', packetList] : []),
   ];
   const spawnArgs = buildSpawnArgs();
