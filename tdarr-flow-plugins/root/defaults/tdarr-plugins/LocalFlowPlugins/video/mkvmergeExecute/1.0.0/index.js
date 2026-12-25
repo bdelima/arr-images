@@ -22,6 +22,8 @@
  *             (ffmpeg) wrote into the cache directory. The video comes from the working file, audio and subtitles from
  *             the other file. The audio+subs file is the one named in the Flow Variable user.audioSubsFile; a job
  *             that has no such variable (split before 0.27.0) uses <cache directory>/<original file name>-audiosubs.mkv.
+ *             Chapters come from the audio+subs file when it has any, so the output does not list them twice; otherwise the
+ *             working file's chapters are kept.
  *
  * Combine run twice (output 2). Tdarr can run one job on two workers at once (job pWK9dQK, 2026-12-09: a second
  * worker ran the combine after the first had finished the job and the audio+subs file was gone, and sent the job to
@@ -337,8 +339,18 @@ const plugin = async (args) => {
       }
       throw new Error(`mkvmerge Execute: the audio+subs file ${audioSubsFile} does not exist`);
     }
-    spawnArgs.push('--no-audio', '--no-subtitles', '--no-attachments', workingFile, '--no-video', audioSubsFile);
-    args.jobLog(`mkvmerge Execute (combine): video from ${workingFile}, audio and subtitles from ${audioSubsFile}`);
+    // Both files usually carry the source's chapters, and mkvmerge keeps both sets, so the output lists every chapter
+    // twice. Take them from the audio+subs file when it has any, otherwise leave the video file's in place.
+    let audioSubsHasChapters = false;
+    try {
+      audioSubsHasChapters = ((await identify(audioSubsFile)).chapters || []).length > 0;
+    } catch (e) {
+      args.jobLog(`mkvmerge Execute: could not check ${audioSubsFile} for chapters: ${e.message}`);
+    }
+    spawnArgs.push('--no-audio', '--no-subtitles', '--no-attachments',
+      ...(audioSubsHasChapters ? ['--no-chapters'] : []), workingFile, '--no-video', audioSubsFile);
+    args.jobLog(`mkvmerge Execute (combine): video from ${workingFile}, audio and subtitles from ${audioSubsFile}`
+      + `${audioSubsHasChapters ? ', chapters from the audio+subs file' : ''}`);
     try {
       await logRemoved(workingFile, await identify(workingFile), true);
     } catch (e) {
