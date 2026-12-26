@@ -53,7 +53,7 @@ ARG REVISION=unknown
 COPY --from=buildstage /root-layer/ /
 
 LABEL org.opencontainers.image.title="tdarr-flow-plugins" \
-      org.opencontainers.image.description="DOCKER_MODS overlay: puts forty-six Tdarr Local Flow Plugins and the flow templates into a Tdarr server's plugin folder at every start" \
+      org.opencontainers.image.description="DOCKER_MODS overlay: puts forty-seven Tdarr Local Flow Plugins and the flow templates into a Tdarr server's plugin folder at every start" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.source="https://github.com/bdelima/arr-images" \
