@@ -1,8 +1,8 @@
 /**
  * Sample Size Check — Local Flow Plugin
  *
- * Before a whole file is encoded, encodes short clips spread over it on VAAPI, at the quality the encode will use, and
- * compares their size with the same stretches of the source. It is for grainy sources, which a re-encode can make bigger
+ * Before a whole file is encoded, encodes short clips spread over it on VAAPI, at the baseline quality (the best tier's),
+ * and compares their size with the same stretches of the source. It is for grainy sources, which a re-encode can make bigger
  * than they were.
  *
  *   1. Plain check: "Plain clips" clips (10). At or under "Size target" percent of the source: encode as usual.
@@ -16,11 +16,11 @@
  *
  * It sets two Flow Variables, which carry across Go To Flow:
  *   user.denoise          'true' when the encode is to use the denoiser (Set Video Encoder (CPU Decode List) and Run VMAF read it), else 'false'
- *   user.sizeCheckOffset  the number of steps to add to the quality number. Give it to Set Re-Encode Offset as
- *                         "Starting offset": {{{args.variables.user.sizeCheckOffset}}}
+ *   user.sizeCheckOffset  the number of steps to add to the quality number. Set Quality With Tier Offset adds it on top
+ *                         of the tier's offset; there is nothing to wire.
  *
- * The quality it tests at is "Baseline quality" plus the offset of the library's qualityTier in "Tier offsets". Both must
- * match the Encoder flow (Set Video Encoder's quality and Set Quality With Tier Offset). Node offsets are not applied.
+ * It tests at "Baseline quality" whatever the library's quality tier is. The offset it finds is added on top of the tier's
+ * own offset in the Encoder flow, so the tiers keep their spacing. "Baseline quality" must match Set Video Encoder's quality.
  * Files at or above "Skip from frame rate" are passed on unchecked.
  *
  * Output 1: encode (plain or denoised, the variables say which). Output 2: nothing fits; keep the original.
@@ -93,15 +93,8 @@ const details = () => ({
       type: 'number',
       defaultValue: '20',
       inputUI: { type: 'text' },
-      tooltip: 'The VAAPI quality number (qp) of the Encoder flow\'s Set Video Encoder node.',
-    },
-    {
-      label: 'Tier offsets',
-      name: 'tierOffsets',
-      type: 'string',
-      defaultValue: 'better=+1\nbalanced=+2\nsmaller=+3\nsmallest=+4',
-      inputUI: { type: 'textarea' },
-      tooltip: 'The same list as Set Quality With Tier Offset: tier=offset, by the library variable qualityTier.',
+      tooltip: 'The VAAPI quality number (qp) of the Encoder flow\'s Set Video Encoder node: the best tier\'s. Tier offsets '
+        + 'are not applied here; the Encoder adds them to the offset found.',
     },
     {
       label: 'Denoise strength',
@@ -153,15 +146,6 @@ const parseRate = (text) => {
   if (!m) return 0;
   const den = m[2] === undefined ? 1 : Number(m[2]);
   return den > 0 ? Number(m[1]) / den : 0;
-};
-
-const tierOffset = (text, tier) => {
-  let offset = 0;
-  String(text || '').split(/[\n,;]+/).forEach((raw) => {
-    const m = /^([^=]+)=\s*([+-]?\d+)$/.exec(raw.trim());
-    if (m && m[1].trim().toLowerCase() === tier.toLowerCase()) offset = Number(m[2]);
-  });
-  return offset;
 };
 
 // clip start times: the middle of each of n equal parts, kept inside the file
@@ -251,9 +235,7 @@ const plugin = async (args) => {
   const frames = Math.max(1, Math.round(num(args.inputs.clipSeconds, 10, 1, 120) * fps));
   const span = frames / fps;
 
-  const tier = String((args.userVariables && args.userVariables.library && args.userVariables.library.qualityTier) || '').trim();
-  const offsetOfTier = tier === '' ? 0 : tierOffset(args.inputs.tierOffsets, tier);
-  const quality = Math.round(num(num(args.inputs.baseQuality, 20, 1, 51) + offsetOfTier, 20, 1, 51));
+  const quality = Math.round(num(args.inputs.baseQuality, 20, 1, 51));
 
   let device = String(args.inputs.device || '').trim();
   if (device === '') {
@@ -344,7 +326,7 @@ const plugin = async (args) => {
   const denoiseTimes = spreadWith(denoiseCount, duration, span, plainTimes);
 
   log(`${fps.toFixed(3)} fps, ${(duration / 60).toFixed(1)} min, clips of ${frames} frames, hevc_vaapi qp ${quality}`
-    + `${tier ? ` (tier ${tier})` : ''} on ${device}; target ${target}% of the source`);
+    + ` on ${device}; target ${target}% of the source`);
 
   try {
     const plain = await measure(plainTimes, false, quality);
@@ -381,5 +363,5 @@ const plugin = async (args) => {
 };
 
 module.exports = {
-  details, plugin, spread, spreadWith, tierOffset,
+  details, plugin, spread, spreadWith,
 };

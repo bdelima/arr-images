@@ -4,7 +4,11 @@
  * Adds an offset for the library's quality tier to the quality number already on the encode command. Place it after
  * Set Video Encoder and after Set Quality With Node Offset, before Tag Encode Settings.
  *
- *   final quality = quality already in the arguments + the offset of the tier, kept between 1 and 51
+ *   final quality = quality already in the arguments + the offset of the tier + the size check's offset,
+ *                   kept between 1 and 51
+ *
+ * The size check's offset is the Flow Variable sizeCheckOffset, which Sample Size Check sets for a grainy source. It is
+ * added on top of the tier's offset, so the tiers keep their spacing. Not set, or not a whole number above 0, is 0.
  *
  * The tier is the library variable qualityTier (args.userVariables.library.qualityTier). The input "Quality offset per
  * tier" lists tier=offset pairs, separated by new lines, commas or semicolons, for example:
@@ -27,7 +31,8 @@
 const details = () => ({
   name: 'Set Quality With Tier Offset',
   description: 'Adds the offset for the library variable qualityTier (from the "Quality offset per tier" list) to the '
-    + 'quality already on the encode command. Place after Set Video Encoder and Set Quality With Node Offset.',
+    + 'quality already on the encode command, plus the offset Sample Size Check found (Flow Variable sizeCheckOffset). '
+    + 'Place after Set Video Encoder and Set Quality With Node Offset.',
   style: { borderColor: '#6efefc' },
   tags: 'video',
   isStartPlugin: false,
@@ -107,6 +112,13 @@ const tierOf = (args) => {
   }
 };
 
+// The steps Sample Size Check asked for (Flow Variable sizeCheckOffset); 0 when the check did not run or asked for none.
+const sizeCheckOffsetOf = (args) => {
+  const user = args.variables && args.variables.user;
+  const text = String((user && user.sizeCheckOffset) || '').trim();
+  return /^\d+$/.test(text) ? Number(text) : 0;
+};
+
 const plugin = async (args) => {
   const lib = require('../../../../../methods/lib')();
   args.inputs = lib.loadDefaultValues(args.inputs, details);
@@ -122,6 +134,9 @@ const plugin = async (args) => {
     ? 'qualityTier is not set, offset 0'
     : `tier ${tier}, ${hasOffset ? `offset ${offset > 0 ? '+' : ''}${offset}` : 'not in the tier list, offset 0'}`;
 
+  const checkOffset = sizeCheckOffsetOf(args);
+  const note = checkOffset > 0 ? `${tierNote}; size check +${checkOffset}` : tierNote;
+
   const streams = args.variables.ffmpegCommand.streams;
   for (let i = 0; i < streams.length; i += 1) {
     const stream = streams[i];
@@ -134,14 +149,14 @@ const plugin = async (args) => {
     const found = findQualityFlag(stream.outputArgs);
     const current = found ? parseQuality(stream.outputArgs[found.idx + 1]) : undefined;
     if (current === undefined) {
-      args.jobLog(`${prefix} no usable quality on the stream, leaving it as it is; ${tierNote}`);
+      args.jobLog(`${prefix} no usable quality on the stream, leaving it as it is; ${note}`);
       continue;
     }
 
-    const wanted = current + offset;
+    const wanted = current + offset + checkOffset;
     const final = Math.min(MAX_QUALITY, Math.max(MIN_QUALITY, wanted));
     stream.outputArgs[found.idx + 1] = String(final);
-    args.jobLog(`${prefix} ${tierNote}; ${found.flag} ${current} -> ${final}`
+    args.jobLog(`${prefix} ${note}; ${found.flag} ${current} -> ${final}`
       + `${final !== wanted ? ` (${wanted} limited to ${MIN_QUALITY}-${MAX_QUALITY})` : ''}`);
   }
 
