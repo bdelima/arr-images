@@ -18,6 +18,10 @@
 // a minimum of 88 and 87.4 does not; without that a re-encode was started for a score that missed by a fraction of a point.
 // The job log still shows the exact scores, and the Flow Variables and the TDARR_VMAF_SCORE tag keep their two decimals: only the
 // comparison is rounded. A check that passes only because of the rounding is named in the job log.
+// Borrowing: a mean, min or p1 below its minimum still passes when the points the mean and the p1 are above their own minimums
+// (rounded scores) add up to at least the total of all the shortfalls. The min never lends, and a check that is off lends nothing.
+// With minimums of mean 95, min 75 and p1 88, scores of 97, 76 and 86 pass: the p1 is 2 short and the mean is 2 over. There is no limit on
+// how far one score can fall short. The job log names each check that passed only by borrowing.
 //
 // Minimums per quality tier: the input "Minimums per quality tier" lists lines such as better=90,75,85, meaning tier
 // better gets a minimum mean of 90, a minimum frame score (min) of 75 and a minimum p1 of 85 (always in that order: mean,
@@ -134,7 +138,8 @@ const details = () => ({
     + 'threads capped). Shows progress in the Tdarr worker, logs "VMAF score: mean= min= harmonic_mean= p1= n=" followed by the number of '
     + 'frames below each score in Count frames below, sets the Flow '
     + 'Variables user.vmafMean, user.vmafMin, user.vmafP1, user.vmafBelow and user.vmafWorst, and checks the mean, the lowest frame (min) and the 1st '
-    + 'percentile (p1) against their minimums (the scores are rounded to whole numbers first): output 1 when all pass, output 2 when any fails. It still fails the job when '
+    + 'percentile (p1) against their minimums (the scores are rounded to whole numbers first; points the mean and the p1 are above their minimums cover shortfalls): '
+    + 'output 1 when the checks pass, output 2 when they fail. It still fails the job when '
     + 'ffmpeg fails or no score can be produced. '
     + 'Before scoring it counts the video frames of both files and fails the job when they differ. '
     + 'Choose the pixel format (yuv420p or yuv420p10le) and the model (the default one or the 4K one) per node.',
@@ -184,16 +189,16 @@ const details = () => ({
       type: 'number',
       defaultValue: '50',
       inputUI: { type: 'text' },
-      tooltip: 'The quality check fails (output 2) when the lowest single-frame VMAF score (min), rounded to a whole number, is below this. 0 = not checked. '
-        + 'Uncalibrated starting value.',
+      tooltip: 'Minimum for the lowest single-frame VMAF score (min), rounded to a whole number. A shortfall still passes when the points the mean and the p1 '
+        + 'are above their minimums cover all shortfalls; otherwise the quality check fails (output 2). 0 = not checked. Uncalibrated starting value.',
     },
     {
       name: 'minP1',
       type: 'number',
       defaultValue: '70',
       inputUI: { type: 'text' },
-      tooltip: 'The quality check fails (output 2) when the 1st percentile of the per-frame VMAF scores (p1), rounded to a whole number, is below this. '
-        + '0 = not checked. Uncalibrated starting value.',
+      tooltip: 'Minimum for the 1st percentile of the per-frame VMAF scores (p1), rounded to a whole number. A shortfall still passes when the points the mean is '
+        + 'above its minimum cover all shortfalls; otherwise the quality check fails (output 2). 0 = not checked. Uncalibrated starting value.',
     },
     {
       name: 'tierThresholds',
@@ -334,8 +339,8 @@ const details = () => ({
     },
   ],
   outputs: [
-    { number: 1, tooltip: 'All checks passed: mean, min and p1 are at or above their minimums (also an unscored file, with the default "Output for an unscored file")' },
-    { number: 2, tooltip: 'At least one check failed: the mean, min or p1 is below its minimum (the job log says which)' },
+    { number: 1, tooltip: 'Checks passed: mean, min and p1 meet their minimums, or the mean and p1 surplus covers the shortfalls (also an unscored file, with the default "Output for an unscored file")' },
+    { number: 2, tooltip: 'Checks failed: the mean, min or p1 is below its minimum by more than the mean and p1 surplus covers (the job log says which)' },
   ],
 });
 
@@ -449,26 +454,44 @@ const retimeFilter = (rate) => `settb=1/${rate.num},setpts=N*${rate.den}`;
 
 // The three quality checks. A score is rounded to a whole number (0.5 rounds up) before it is compared with its minimum, so a
 // score that misses by a fraction of a point passes: 87.87 against a minimum of 88 passes, 87.49 does not. The mean is always
-// checked; min and p1 only when their minimum is above 0. A score that is not a number fails. Returns { failed, savedByRounding }:
-// the texts of the checks that failed, and of the checks that passed only because of the rounding. fmt turns a score into text.
+// checked; min and p1 only when their minimum is above 0. A score that is not a number fails.
+// Borrowing: the points the rounded mean and p1 are above their minimums are a shared surplus; when it is at least the total of
+// all the shortfalls, the short checks pass. The min never lends. When it is not enough, every short check fails.
+// Returns { failed, savedByRounding, savedByBorrowing, surplus }: the texts of the checks that failed, of the checks that passed
+// only because of the rounding and of those that passed only by borrowing, and the surplus points. fmt turns a score into text.
 const checkScores = (scores, minimums, fmt = String) => {
   const failed = [];
   const savedByRounding = [];
+  const short = [];
+  let surplus = 0;
+  let shortfall = 0;
   [
-    ['mean', scores.mean, minimums.minMean, true],
-    ['min', scores.min, minimums.minFrameScore, minimums.minFrameScore > 0],
-    ['p1', scores.p1, minimums.minP1, minimums.minP1 > 0],
-  ].forEach(([name, score, minimum, checked]) => {
+    ['mean', scores.mean, minimums.minMean, true, true],
+    ['min', scores.min, minimums.minFrameScore, minimums.minFrameScore > 0, false],
+    ['p1', scores.p1, minimums.minP1, minimums.minP1 > 0, true],
+  ].forEach(([name, score, minimum, checked, lends]) => {
     if (!checked) return;
     const rounded = Math.round(score);
     const roundedText = Number.isFinite(rounded) ? ` (rounds to ${rounded})` : '';
     if (rounded >= minimum) {
+      if (lends) surplus += rounded - minimum;
       if (!(score >= minimum)) savedByRounding.push(`${name} ${fmt(score)}${roundedText} against a minimum of ${minimum}`);
+    } else if (Number.isFinite(rounded)) {
+      shortfall += minimum - rounded;
+      short.push(`${name} ${fmt(score)}${roundedText} is below the minimum ${minimum}`);
     } else {
-      failed.push(`${name} ${fmt(score)}${roundedText} is below the minimum ${minimum}`);
+      failed.push(`${name} ${fmt(score)} is below the minimum ${minimum}`);
     }
   });
-  return { failed, savedByRounding };
+  // the minimums may have decimals: allow for the floating point error of the sums
+  const covered = shortfall <= surplus + 1e-9;
+  if (!covered) failed.push(...short);
+  return {
+    failed,
+    savedByRounding,
+    savedByBorrowing: covered ? short : [],
+    surplus,
+  };
 };
 
 // Reads libvmaf's JSON log (pretty printed: one `"vmaf": <number>` line per frame, then pooled_metrics) without loading
@@ -898,6 +921,25 @@ const plugin = async (args) => {
     referenceKind = 'video-only';
     log(`reference file: ${wanted}`);
   }
+  // A denoised encode is scored against the denoised source Set Video Encoder saved, not against the noisy one.
+  const flowVars = (args.variables && args.variables.user) || {};
+  if (String(flowVars.denoise) === 'true') {
+    // one naming rule and one completeness check, shared with the plugin that writes the file
+    const enc = require('../../setVideoEncoderCpuDecode/1.0.0/index');
+    const source = String(flowVars.videoOnlySource || '').trim() || wanted;
+    if (source === '') fail('this file was encoded with denoising, but there is no video-only source to find its reference by');
+    const denoised = enc.referencePathFor(source);
+    const ffprobe = enc.ffprobeFor(args.ffmpegPath);
+    const have = await enc.videoSecondsOf(ffprobe, denoised);
+    const need = await enc.videoSecondsOf(ffprobe, source);
+    // no falling back to another file here: the score would be meaningless
+    if (!(have > 0) || have < need - 1) {
+      fail(`this file was encoded with denoising and its reference is ${have > 0 ? `only ${have} s of ${need} s` : 'missing'}: ${denoised}`);
+    }
+    reference = denoised;
+    referenceKind = 'denoised source';
+    log(`denoised encode: scoring against ${denoised}`);
+  }
   if (!reference || !fs.existsSync(reference)) fail(`the original file ${reference} does not exist on this node`);
   if (!fs.existsSync(distorted)) fail(`the working file ${distorted} does not exist on this node`);
   if (!fs.existsSync(ffmpegPath)) fail(`${ffmpegPath} does not exist on this node (is the tdarr-vmaf-cuda overlay installed?)`);
@@ -1210,8 +1252,13 @@ const plugin = async (args) => {
 
     // Quality checks: every check that fails is listed, then the file leaves through output 2 (see the header). The scores are
     // rounded to whole numbers before they are compared (see checkScores).
-    const { failed: failedChecks, savedByRounding } = checkScores({ mean, min, p1 }, { minMean, minFrameScore, minP1 }, f);
+    const {
+      failed: failedChecks, savedByRounding, savedByBorrowing, surplus,
+    } = checkScores({ mean, min, p1 }, { minMean, minFrameScore, minP1 }, f);
     if (savedByRounding.length > 0) log(`passed only because the scores are rounded to whole numbers before the comparison: ${savedByRounding.join('; ')}`);
+    if (savedByBorrowing.length > 0) {
+      log(`passed by borrowing from the mean and p1 surplus of ${Math.round(surplus * 100) / 100} point(s): ${savedByBorrowing.join('; ')}`);
+    }
 
     if (typeof args.updateWorker === 'function') {
       try { args.updateWorker({ percentage: 100 }); } catch (e) { /* cosmetic */ }
@@ -1221,7 +1268,8 @@ const plugin = async (args) => {
       return { outputFileObj: args.inputFileObj, outputNumber: 2, variables: args.variables };
     }
     log('quality check passed: mean'
-      + `${minFrameScore > 0 ? ', min' : ''}${minP1 > 0 ? ', p1' : ''} at or above their minimums; leaving through output 1`);
+      + `${minFrameScore > 0 ? ', min' : ''}${minP1 > 0 ? ', p1' : ''} `
+      + `${savedByBorrowing.length > 0 ? 'pass with borrowing' : 'at or above their minimums'}; leaving through output 1`);
     return { outputFileObj: args.inputFileObj, outputNumber: 1, variables: args.variables };
   } finally {
     if (!useGpu) releaseReservation();

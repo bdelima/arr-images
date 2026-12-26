@@ -29,6 +29,16 @@
  * The path of the video-only file is also stored in the Flow Variable user.videoOnlySource, so the Validator can score the
  * encode against it (Run VMAF Quality Check, Reference file) instead of against the much larger original.
  *
+ * Audio timestamps. Some sources hold audio packet timestamps that jump about (job Xbvg1K3, a 2012 mkvmerge 3.3.0 file: the DTS
+ * track stepped back in 33 places, up to 92 ms off, with all of its audio there), and the stream copy answers "Non-monotonic DTS;
+ * ... changing to ..." and gives several packets one timestamp. Every packet of a DTS, AC-3, E-AC-3, AAC or TrueHD track holds
+ * the same number of samples, so packet N belongs at first timestamp + N * samples / sample rate. The samples per packet are
+ * read with ffprobe from the stream's first frames, and the audio+subs output gets the setts bitstream filter, which moves each
+ * packet to that place when it is less than "Audio Timestamp Limit" away from it (default 150 ms) and otherwise keeps the
+ * source's timestamp. A real gap or overlap in a track smaller than the limit is therefore smoothed away, and the audio after
+ * it is off by that much. 0 turns this off. Other codecs, AVI input, and a stream ffprobe cannot read are copied as before. If
+ * ffmpeg fails with the filters in the command, it is run again without them.
+ *
  * Video packet list. The same command has a third output, -f framecrc, that lists every video packet's timestamp and size. Its
  * path is stored in the Flow Variable user.videoPacketList, and Set Quality With Node Offset measures the source's peak bitrate
  * from it instead of reading the whole video again (over the network, on an encode node). Not for AVI input. If ffmpeg fails with
@@ -97,6 +107,16 @@ const details = () => ({
       inputUI: { type: 'dropdown', options: ['passthrough', 'infer', 'infer_no_subs'] },
       tooltip: 'ffmpeg Matroska option default_mode. passthrough: every stream keeps the default flag it had in the '
         + 'source (what mkvmerge did). infer: ffmpeg marks the first stream of each type as default when none is.',
+    },
+    {
+      label: 'Audio Timestamp Limit (ms)',
+      name: 'audioTsLimitMs',
+      type: 'number',
+      defaultValue: '150',
+      inputUI: { type: 'text' },
+      tooltip: 'DTS, AC-3, E-AC-3, AAC and TrueHD packet timestamps less than this far from an even spacing are moved '
+        + 'onto it, which removes jitter in the source\'s timestamps. A packet further off keeps its own timestamp. A real '
+        + 'gap smaller than this is smoothed away. 0 turns this off.',
     },
     {
       label: 'ffmpeg Path',
@@ -191,6 +211,61 @@ const dtsFrameRate = (...streams) => {
 // setts bitstream filter of the repair copy: the PTS stays what the source has, the DTS is the packet's position in the
 // stream (N, counted from 0) minus DTS_LAG_FRAMES, in frames of 1/fps seconds converted to the stream's time base (TB)
 const dtsRepairFilter = (fps) => `setts=pts=PTS:dts=(N-${DTS_LAG_FRAMES})/(${fps}*TB)`;
+
+// Codecs whose packets all hold the same number of samples, see Audio timestamps at the top of the file
+const GRID_CODECS = ['dts', 'ac3', 'eac3', 'aac', 'truehd'];
+
+// The sibling of the node's ffmpeg first (tdarr-ffmpeg -> tdarr-ffprobe), then the usual names
+const ffprobeCandidates = (ffmpegPath) => {
+  const path = require('path');
+  const list = [];
+  const base = path.basename(String(ffmpegPath || ''));
+  if (/ffmpeg/i.test(base)) {
+    const dir = path.dirname(String(ffmpegPath));
+    const sibling = base.replace(/ffmpeg/i, 'ffprobe');
+    list.push(dir === '.' ? sibling : path.join(dir, sibling));
+  }
+  list.push('tdarr-ffprobe', 'ffprobe');
+  return list.filter((c, i) => list.indexOf(c) === i);
+};
+
+// { samples, rate } of one audio stream (the most common frame size among its first frames), or null
+const readFrameSize = async (ffmpegPath, file, streamIndex) => {
+  const { execFile } = require('child_process');
+  const probeArgs = ['-v', 'error', '-select_streams', String(streamIndex), '-read_intervals', '%+#32',
+    '-show_entries', 'stream=sample_rate:frame=nb_samples', '-of', 'json', file];
+  const candidates = ffprobeCandidates(ffmpegPath);
+  for (let c = 0; c < candidates.length; c += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const out = await new Promise((resolve) => {
+      execFile(candidates[c], probeArgs, { timeout: 60000, maxBuffer: 4 * 1024 * 1024 },
+        (err, stdout) => resolve(err ? null : String(stdout)));
+    });
+    if (out !== null) {
+      try {
+        const data = JSON.parse(out);
+        const seen = new Map();
+        (data.frames || []).forEach((f) => {
+          const n = Number(f.nb_samples);
+          if (n > 0) seen.set(n, (seen.get(n) || 0) + 1);
+        });
+        const samples = [...seen.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0])[0];
+        const rate = Number(data.streams && data.streams[0] && data.streams[0].sample_rate);
+        return samples > 0 && rate > 0 ? { samples, rate } : null;
+      } catch (e) {
+        return null;
+      }
+    }
+  }
+  return null;
+};
+
+// setts bitstream filter for one audio stream: packet N belongs at first timestamp + N * samples / rate (TB is the stream's
+// time base). A packet less than limitMs from that place is moved there, one further off keeps the source's timestamp.
+const audioGridFilter = (samples, rate, limitMs) => {
+  const at = `STARTPTS+N*${samples}/${rate}/TB`;
+  return `setts=ts='if(lt(abs(TS-(${at})),${limitMs / 1000}/TB),${at},TS)'`;
+};
 
 // "-<job id>" for the audio+subs file name, '' when the job id is not known. Only letters, digits, - and _ are kept.
 const audioSubsJobTag = (args) => {
@@ -287,6 +362,30 @@ const plugin = async (args) => {
   const isAvi = String((args.inputFileObj && args.inputFileObj.ffProbeData && args.inputFileObj.ffProbeData.format
     && args.inputFileObj.ffProbeData.format.format_name) || '').toLowerCase().split(',').map((f) => f.trim()).includes('avi')
     || String((args.inputFileObj && args.inputFileObj.container) || '').toLowerCase() === 'avi';
+  // See Audio timestamps at the top of the file; the -bsf options of the audio+subs output
+  const limitMs = Number(args.inputs.audioTsLimitMs);
+  if (!Number.isFinite(limitMs) || limitMs < 0) {
+    throw new Error(`Split Streams (ffmpeg): the audio timestamp limit "${args.inputs.audioTsLimitMs}" is not 0 or a `
+      + 'number of milliseconds');
+  }
+  let gridArgs = [];
+  if (limitMs > 0 && !isAvi) {
+    for (let i = 0; i < keptAudio.length; i += 1) {
+      const s = keptAudio[i];
+      if (GRID_CODECS.includes(s.codec_name)) {
+        // eslint-disable-next-line no-await-in-loop
+        const size = await readFrameSize(ffmpeg, workingFile, s.index);
+        if (size) {
+          gridArgs.push(`-bsf:a:${i}`, audioGridFilter(size.samples, size.rate, limitMs));
+          args.jobLog(`Split Streams (ffmpeg): stream #${s.index} ${s.codec_name}: ${size.samples} samples at ${size.rate} Hz `
+            + `per packet; timestamps less than ${limitMs} ms from that spacing are moved onto it`);
+        } else {
+          args.jobLog(`Split Streams (ffmpeg): stream #${s.index} ${s.codec_name}: ffprobe gave no frame size, so its `
+            + 'timestamps are copied as they are');
+        }
+      }
+    }
+  }
   // See Video packet list at the top of the file; '' when none is written
   let packetList = isAvi ? '' : `${outDir}/video-packets.framecrc`;
   const buildSpawnArgs = () => [
@@ -294,7 +393,7 @@ const plugin = async (args) => {
     ...inputFlags, '-i', workingFile,
     '-map', `0:${video.index}`, '-c', 'copy', '-default_mode', defaultMode, videoOut,
     ...kept.flatMap((s) => ['-map', `0:${s.index}`]),
-    '-c', 'copy', ...convert, ...languageArgs, ...dispositionArgs, '-map_chapters', '0', '-default_mode', defaultMode,
+    '-c', 'copy', ...convert, ...languageArgs, ...dispositionArgs, ...gridArgs, '-map_chapters', '0', '-default_mode', defaultMode,
     audioSubsTmp,
     ...(packetList ? ['-map', `0:${video.index}`, '-c', 'copy', '-f', 'framecrc', packetList] : []),
   ];
@@ -431,6 +530,15 @@ const plugin = async (args) => {
       args.jobLog(`Split Streams (ffmpeg): ${ffmpeg} ${plainArgs.join(' ')}`);
       first = await runFfmpeg(plainArgs);
     }
+    if (gridArgs.length > 0 && first.res.cliExitCode !== 0 && !first.cli.cancelled) {
+      args.jobLog('Split Streams (ffmpeg): the copy failed; removing the partly written files and running it again without the audio '
+        + 'timestamp filters');
+      [videoOut, audioSubsTmp].forEach(removeQuietly);
+      gridArgs = [];
+      const unfiltered = buildSpawnArgs();
+      args.jobLog(`Split Streams (ffmpeg): ${ffmpeg} ${unfiltered.join(' ')}`);
+      first = await runFfmpeg(unfiltered);
+    }
     if (isAvi && first.res.cliExitCode !== 0 && !first.cli.cancelled && first.unsetTimestamps > 0) {
       args.jobLog('Split Streams (ffmpeg): the AVI gave packets without timestamps and the copy failed; removing the partly written files '
         + 'and running the command again with -fflags +genpts');
@@ -487,4 +595,5 @@ const plugin = async (args) => {
 
 module.exports = {
   details, plugin, audioSubsJobTag, createCounter, UNSET_TIMESTAMP, parseRate, dtsFrameRate, dtsRepairFilter, VIDEO_DTS_WARNING, SEI_OVERREAD,
+  audioGridFilter, readFrameSize, GRID_CODECS,
 };

@@ -152,4 +152,4 @@ file counts as derived from Tdarr_Plugins is for the author to judge; the whole 
 One plugin is a modified copy and not only modeled on a stock one: `setVideoEncoderCpuDecode` is derived from the Community plugin
 `ffmpegCommandSetVideoEncoder` 1.0.0 in [HaveAGitGat/Tdarr_Plugins](https://github.com/HaveAGitGat/Tdarr_Plugins) (commit `a4968bf`,
 GPL-3.0, checked against that repository's `LICENSE` at that commit). It keeps that plugin's inputs and its encoder, preset and
-quality logic, and adds a list of codecs that are decoded on the CPU. The copy is GPL-3.0 like the rest of this repository.
+quality logic, and adds a list of codecs that are decoded on the CPU and a denoise step for files marked for it. The copy is GPL-3.0 like the rest of this repository.
