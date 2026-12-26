@@ -635,7 +635,7 @@ Several overlays are separated by `|`. Put it on the server container only; remo
   for the same tier wins; an entry that is not `name=whole number` is ignored and named in the job log. The result is kept between 1 and 51. It changes the `-global_quality`, `-crf` or `-qp`
   already on each video stream Set Video Encoder is transcoding (streams set to copy are skipped); it does not read `tdarrQuality`, and a stream with no usable quality flag is left alone and
   logged. A higher number means a smaller file and lower quality. It never fails the flow (one output). Added by PR #71 and released in 0.9.0; the Encoder template uses it after the node offsets and before Set Re-Encode Offset and Tag Encode Settings (default tier offsets), and it has not yet been
-  seen in a real Tdarr job.
+  seen in a real Tdarr job. It also adds the offset Sample Size Check found (Flow Variable `sizeCheckOffset`) on top of the tier's.
 - **Keep Awake (in the Encoder).** Keeps the node from sleeping while a job runs, used inline as the same plugin twice: action `start` early in the flow, action `stop` after the work
   that must not be interrupted. Neither step waits for anything, so it cannot deadlock with other jobs on the node (the stock *Prevent Sleep While Encoding* plugin waits for every other worker on
   the node to finish). Each operating system has its own input: *Windows* `system+display` (default, system and display kept on), `system` (display may turn off) or `none`; *Linux* `none`
