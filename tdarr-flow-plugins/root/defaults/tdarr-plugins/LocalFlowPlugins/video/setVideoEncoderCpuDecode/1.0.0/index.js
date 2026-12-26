@@ -2,10 +2,21 @@
  * Set Video Encoder (CPU Decode List) — Local Flow Plugin
  *
  * A copy of Tdarr's Community plugin "Set Video Encoder" (ffmpegCommandSetVideoEncoder 1.0.0, HaveAGitGat/Tdarr_Plugins at
- * commit a4968bf, GPL-3.0, see ATTRIBUTION.md) with one addition: the input "CPU Decode Codecs", a list of source video codecs
- * that are always decoded on the CPU.
+ * commit a4968bf, GPL-3.0, see ATTRIBUTION.md) with two additions: the input "CPU Decode Codecs", a list of source video
+ * codecs that are always decoded on the CPU, and denoising for the files Sample Size Check marks.
  *
- * Why. Hardware decoding is all or nothing in the Community plugin. A GPU that cannot decode a codec makes the whole encode
+ * Denoising. Only when the Flow Variable user.denoise is 'true' (Sample Size Check sets it). The hardware denoiser is added to
+ * the encode (denoise_vaapi or vpp_qsv; a file marked this way fails the job with any other encoder), and, the first time,
+ * the same ffmpeg run also writes the denoised source as a high quality reference for Run VMAF, from one decode:
+ *
+ *   <working file name>-denoised-ref.mkv, in the folder of the working file (the video-only source)
+ *
+ * A later pass (a re-encode after a low score) finds it there and only encodes. A reference that is shorter than the source
+ * (a run that stopped part way) is written again. The reference goes in front of the stream's own output: its -map and encoder
+ * arguments are written into the stream's map arguments, so Tdarr's Execute plugin runs it unchanged, and the quality
+ * plugins that follow change only the main encode.
+ *
+ * Why the CPU list. Hardware decoding is all or nothing in the Community plugin. A GPU that cannot decode a codec makes the whole encode
  * fail: the Arc A380 on naples-local cannot decode MPEG-4 Part 2 (XviD / DivX), so `-hwaccel vaapi` stops with "No support
  * for codec mpeg4 profile 15" and "Failed setup for format vaapi: hwaccel initialisation returned error" (job kyHtInq,
  * 27 Dresses). Turning Hardware Decoding off in the Community plugin does not help either: for VAAPI the plugin never adds
@@ -25,8 +36,9 @@
  *   - the job log says which stream took this path.
  *
  * Everything else is as in the Community plugin, argument for argument: a file whose codec is not on the list (or an empty
- * list) gets exactly the command the Community plugin writes, and writes nothing extra to the job log. The inputs have the same
- * names and defaults, so the settings of a Community "Set Video Encoder" node can be copied across. Set Quality With Node
+ * list, and that is not marked for denoising) gets exactly the command the Community plugin writes, and writes nothing extra
+ * to the job log. The Community plugin's inputs have the same names and defaults, so the settings of a Community
+ * "Set Video Encoder" node can be copied across. Set Quality With Node
  * Offset, Tag Encode Settings and Custom Arguments work after this plugin as they do after the Community one.
  *
  * If the list matches and an earlier node already put `-init_hw_device` into the input arguments (for example Custom
@@ -211,6 +223,38 @@ const details = () => ({
       },
       tooltip: 'Specify whether to force encoding if stream already has the target codec',
     },
+    {
+      label: 'VAAPI denoise strength',
+      name: 'vaapiDenoise',
+      type: 'number',
+      defaultValue: '64',
+      inputUI: { type: 'text' },
+      tooltip: 'Only for files marked for denoising: denoise_vaapi strength, 1 to 64. Keep it the same as Sample Size Check.',
+    },
+    {
+      label: 'QSV denoise strength',
+      name: 'qsvDenoise',
+      type: 'number',
+      defaultValue: '100',
+      inputUI: { type: 'text' },
+      tooltip: 'Only for files marked for denoising: vpp_qsv denoise strength, 1 to 100.',
+    },
+    {
+      label: 'VAAPI reference quality',
+      name: 'vaapiRefQuality',
+      type: 'number',
+      defaultValue: '14',
+      inputUI: { type: 'text' },
+      tooltip: 'Only for files marked for denoising: qp of the VMAF reference file (hevc_vaapi).',
+    },
+    {
+      label: 'QSV reference quality',
+      name: 'qsvRefQuality',
+      type: 'number',
+      defaultValue: '12',
+      inputUI: { type: 'text' },
+      tooltip: 'Only for files marked for denoising: global_quality of the VMAF reference file (hevc_qsv).',
+    },
   ],
   outputs: [
     {
@@ -232,6 +276,108 @@ const parseCodecList = (value) => (value === undefined || value === null ? '' : 
 const deviceFromInputArgs = (inputArgs) => {
   const at = Array.isArray(inputArgs) ? inputArgs.indexOf('-hwaccel_device') : -1;
   return at !== -1 && inputArgs[at + 1] ? String(inputArgs[at + 1]) : '';
+};
+
+const FILTER_FLAG = '-filter:v:{outputTypeIndex}';
+
+// the denoised reference for a working file; Run VMAF uses the same rule
+const referencePathFor = (file) => {
+  const path = require('path');
+  const parsed = path.parse(String(file));
+  return path.join(parsed.dir, `${parsed.name}-denoised-ref.mkv`);
+};
+
+const ffprobeFor = (ffmpegPath) => {
+  const path = require('path');
+  const base = path.basename(String(ffmpegPath || ''));
+  if (!/ffmpeg/i.test(base)) return 'ffprobe';
+  const sibling = base.replace(/ffmpeg/i, 'ffprobe');
+  const dir = path.dirname(String(ffmpegPath));
+  return dir === '.' ? sibling : path.join(dir, sibling);
+};
+
+// Seconds of video up to the last frame, or 0 when the file is missing or cannot be read. The header's duration alone is
+// not trusted: a file that was cut short keeps the full figure there.
+const videoSecondsOf = async (ffprobe, file) => {
+  const fs = require('fs');
+  if (!fs.existsSync(file)) return 0;
+  const { execFile } = require('child_process');
+  const run = (params) => new Promise((resolve) => {
+    execFile(ffprobe, ['-v', 'error', ...params, file], { timeout: 600000, maxBuffer: 64 * 1024 * 1024 },
+      (err, stdout) => resolve(err ? '' : String(stdout)));
+  });
+  let header = {};
+  try {
+    header = JSON.parse(await run(['-show_entries', 'format=duration,start_time', '-of', 'json'])).format || {};
+  } catch (e) {
+    return 0;
+  }
+  const end = Number(header.duration);
+  if (!(end > 0)) return 0;
+  const packets = await run(['-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 60)}%`,
+    '-show_entries', 'packet=pts_time', '-of', 'csv=p=0']);
+  let last = -1;
+  packets.split('\n').forEach((line) => {
+    const t = parseFloat(line);
+    if (t > last) last = t;
+  });
+  // Matroska timestamps can start later than zero
+  return last < 0 ? 0 : last - Math.max(0, Number(header.start_time) || 0);
+};
+
+const within = (value, fallback, max) => {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n >= 1 && n <= max ? n : fallback;
+};
+
+// adds the denoiser to a stream that has just been given its encoder, and the reference output while there is none
+const addDenoise = async (args, stream, encoder) => {
+  const log = (m) => args.jobLog(`Set Video Encoder (CPU Decode List): ${m}`);
+  const command = args.variables.ffmpegCommand;
+  const isVaapi = encoder === 'hevc_vaapi';
+  if (!isVaapi && encoder !== 'hevc_qsv') {
+    throw new Error(`Set Video Encoder (CPU Decode List): this file needs denoising, which needs hevc_vaapi or hevc_qsv, `
+      + `not "${encoder}"`);
+  }
+  const strength = isVaapi ? within(args.inputs.vaapiDenoise, 64, 64) : within(args.inputs.qsvDenoise, 100, 100);
+
+  // the upload filter of the CPU decode path comes before the denoiser
+  const chain = [];
+  const filterAt = stream.outputArgs.indexOf(FILTER_FLAG);
+  if (filterAt !== -1) {
+    chain.push(stream.outputArgs[filterAt + 1]);
+    stream.outputArgs.splice(filterAt, 2);
+  }
+  if (!isVaapi && !command.hardwareDecoding) {
+    // decoded on the CPU: vpp_qsv needs the frames on the GPU
+    if (!command.overallInputArguments.includes('-init_hw_device')) {
+      command.overallInputArguments.push('-init_hw_device', 'qsv=qs', '-filter_hw_device', 'qs');
+    }
+    chain.push('format=nv12,hwupload=extra_hw_frames=64');
+  }
+  chain.push(isVaapi ? `denoise_vaapi=denoise=${strength}` : `vpp_qsv=denoise=${strength}`);
+  command.shouldProcess = true;
+
+  const input = args.inputFileObj._id;
+  const reference = referencePathFor(input);
+  const ffprobe = ffprobeFor(args.ffmpegPath);
+  const have = await videoSecondsOf(ffprobe, reference);
+  if (have > 0 && have >= (await videoSecondsOf(ffprobe, input)) - 1) {
+    stream.outputArgs.push(FILTER_FLAG, chain.join(','));
+    log(`denoising (${chain.join(',')}); the reference is already there: ${reference}`);
+    return;
+  }
+
+  const refQuality = String(isVaapi
+    ? within(args.inputs.vaapiRefQuality, 14, 51)
+    : within(args.inputs.qsvRefQuality, 12, 51));
+  stream.mapArgs = [
+    '-filter_complex', `[0:${stream.index}]${chain.join(',')},split=2[dnref][dnmain]`,
+    '-map', '[dnref]', '-c:v', encoder, isVaapi ? '-qp' : '-global_quality', refQuality,
+    '-fps_mode', 'passthrough', reference,
+    '-map', '[dnmain]',
+  ];
+  log(`denoising (${chain.join(',')}); also writing the reference (${encoder} ${refQuality}): ${reference}`);
 };
 
 const plugin = async (args) => {
@@ -267,6 +413,8 @@ const plugin = async (args) => {
   const initWasThere = args.variables.ffmpegCommand.overallInputArguments.includes('-init_hw_device');
   let initAdded = false;
   let initNoted = false;
+  const denoise = String((args.variables.user && args.variables.user.denoise) || '') === 'true';
+  let denoised = false;
 
   for (let i = 0; i < args.variables.ffmpegCommand.streams.length; i += 1) {
     const stream = args.variables.ffmpegCommand.streams[i];
@@ -380,11 +528,21 @@ const plugin = async (args) => {
               overall.push('-init_hw_device', device ? `vaapi=va:${device}` : 'vaapi=va', '-filter_hw_device', 'va');
               initAdded = true;
             }
-            stream.outputArgs.push('-filter:v:{outputTypeIndex}', VAAPI_UPLOAD_FILTER);
+            stream.outputArgs.push(FILTER_FLAG, VAAPI_UPLOAD_FILTER);
           }
+        }
+
+        if (denoise) {
+          // eslint-disable-next-line no-await-in-loop
+          await addDenoise(args, stream, String(encoderProperties.encoder));
+          denoised = true;
         }
       }
     }
+  }
+
+  if (denoise && !denoised) {
+    throw new Error('Set Video Encoder (CPU Decode List): this file needs denoising, but no video stream is being encoded');
   }
 
   return {
@@ -394,4 +552,6 @@ const plugin = async (args) => {
   };
 };
 
-module.exports = { details, plugin, parseCodecList };
+module.exports = {
+  details, plugin, parseCodecList, referencePathFor, ffprobeFor, videoSecondsOf,
+};

@@ -15,7 +15,7 @@
  * stretch counts for more than a quiet one.
  *
  * It sets two Flow Variables, which carry across Go To Flow:
- *   user.denoise          'true' when the encode is to use the denoiser (Add Denoise reads it), else 'false'
+ *   user.denoise          'true' when the encode is to use the denoiser (Set Video Encoder (CPU Decode List) and Run VMAF read it), else 'false'
  *   user.sizeCheckOffset  the number of steps to add to the quality number. Give it to Set Re-Encode Offset as
  *                         "Starting offset": {{{args.variables.user.sizeCheckOffset}}}
  *

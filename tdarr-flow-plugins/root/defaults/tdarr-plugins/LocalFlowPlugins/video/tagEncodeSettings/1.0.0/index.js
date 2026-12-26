@@ -33,6 +33,10 @@ const plugin = async (args) => {
     if (flag === '-maxrate') parts.push(`maxrate=${val}`);
   }
 
+  // a denoised encode: the filter is in the output arguments, or in the map arguments when the reference is written too
+  const denoise = /(?:denoise_vaapi|vpp_qsv)=denoise=(\d+)/.exec([...(stream.mapArgs || []), ...outputArgs].join(' '));
+  if (denoise && parts.length > 0) parts.push(`denoise=${denoise[1]}`);
+
   if (parts.length > 0) {
     if (!args.variables.user) {
       args.variables.user = {};
