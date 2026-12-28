@@ -39,10 +39,16 @@ if [ "$app" = sportarr ]; then
 else
   image="lscr.io/linuxserver/${app}:version-${version}"; hub_repo="linuxserver/${app}"; hub_tag="version-${version}"
 fi
+# A registry blip can last longer than half a minute, so retry for a couple of minutes, and keep what docker said:
+# a run that fails here should show why, not just that it failed.
 pulled=false
-for attempt in 1 2 3; do
-  if docker pull --quiet "$image" >/dev/null 2>&1; then pulled=true; break; fi
-  sleep $((attempt * 5))
+attempts=5
+pull_err=""
+for attempt in $(seq 1 "$attempts"); do
+  # stdout (the image id, with --quiet) is discarded; stderr is kept.
+  if pull_err="$(docker pull --quiet "$image" 2>&1 >/dev/null)"; then pulled=true; break; fi
+  echo "pull attempt ${attempt}/${attempts} of ${image} failed: ${pull_err:-no output}" >&2
+  [ "$attempt" -eq "$attempts" ] || sleep $((attempt * 10))
 done
 
 if ! $pulled; then
