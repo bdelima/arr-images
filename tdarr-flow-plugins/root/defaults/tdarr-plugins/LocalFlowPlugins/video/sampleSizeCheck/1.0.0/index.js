@@ -6,10 +6,11 @@
  * than they were.
  *
  *   1. Plain check: "Plain clips" clips (10). At or under "Size target" percent of the source: encode as usual.
- *   2. Over it: the same clips again with the VAAPI denoiser. If they are less than "Minimum denoise saving" percent smaller
- *      than the plain ones, denoising does not help: output 2.
- *   3. Otherwise "Denoise clips" clips (30, the plain ones among them) are encoded with the denoiser. Over the target, the
- *      quality number goes up one step at a time, up to "Maximum quality offset", until they fit. Nothing fits: output 2.
+ *   2. Over it: the same clips again with the VAAPI denoiser. The denoiser is used only if they are at least "Minimum denoise
+ *      saving" percent smaller than the plain ones. This decides the denoiser and nothing else.
+ *   3. "Denoise clips" clips (30, the plain ones among them) are encoded, with the denoiser if step 2 chose it and without it
+ *      if not. Over the target, the quality number goes up one step at a time, up to "Maximum quality offset", until they
+ *      fit. Nothing fits: output 2.
  *
  * Each size is all the encoded clips together against all the source clips together (bytes per frame), so a high bitrate
  * stretch counts for more than a quiet one.
@@ -61,7 +62,8 @@ const details = () => ({
       type: 'number',
       defaultValue: '30',
       inputUI: { type: 'text' },
-      tooltip: 'Clips used to judge the denoised size. The plain clips are among them. Never fewer than Plain clips.',
+      tooltip: 'Clips used to find the quality offset, with or without the denoiser. The plain clips are among them. '
+        + 'Never fewer than Plain clips.',
     },
     {
       label: 'Clip length (seconds)',
@@ -339,19 +341,18 @@ const plugin = async (args) => {
     const sample = await measure(plainTimes, true, quality);
     const saving = 100 * (1 - sample / plain);
     log(`denoised, the same ${plainTimes.length} clips: ${pct(sample)}, ${pct(saving)} smaller than plain`);
-    if (saving < minSaving) {
-      log(`denoising saves less than ${minSaving}%: keep the original`);
-      return done(2);
-    }
+    const denoise = saving >= minSaving;
+    if (!denoise) log(`denoising saves less than ${minSaving}%: not used`);
+    const kind = denoise ? 'denoised' : 'plain';
 
     for (let step = 0; step <= maxOffset && quality + step <= 51; step += 1) {
       // eslint-disable-next-line no-await-in-loop
-      const size = await measure(denoiseTimes, true, quality + step);
-      log(`denoised, ${denoiseTimes.length} clips, qp ${quality + step}: ${pct(size)}`);
+      const size = await measure(denoiseTimes, denoise, quality + step);
+      log(`${kind}, ${denoiseTimes.length} clips, qp ${quality + step}: ${pct(size)}`);
       if (size <= target) {
-        user.denoise = 'true';
+        user.denoise = denoise ? 'true' : 'false';
         user.sizeCheckOffset = String(step);
-        log(`fits: encode with denoising, quality offset +${step}`);
+        log(`fits: encode ${denoise ? 'with' : 'without'} denoising, quality offset +${step}`);
         return done(1);
       }
     }
