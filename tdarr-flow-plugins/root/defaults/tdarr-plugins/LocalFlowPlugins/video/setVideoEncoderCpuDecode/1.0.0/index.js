@@ -315,10 +315,12 @@ const videoSecondsOf = async (ffprobe, file) => {
   const end = Number(header.duration);
   if (!(end > 0)) return 0;
   const packets = await run(['-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 60)}%`,
-    '-show_entries', 'packet=pts_time', '-of', 'csv=p=0']);
+    '-show_entries', 'packet=pts_time,dts_time', '-of', 'csv=p=0']);
   let last = -1;
   packets.split('\n').forEach((line) => {
-    const t = parseFloat(line);
+    // the dts stands in for a packet with no pts (VC-1 kept the Video for Windows way in Matroska, for one)
+    const [pts, dts] = line.split(',');
+    const t = parseFloat(pts === 'N/A' ? dts : pts);
     if (t > last) last = t;
   });
   // Matroska timestamps can start later than zero
