@@ -2,7 +2,7 @@
 /* eslint-disable no-template-curly-in-string */
 /* eslint-disable import/prefer-default-export */
 // VMAF Scoring Flow (new flow, 2026-11-19): scores a finished file against the file named by its own TDARR_SOURCE_FILE tag and writes the result into the finished file's TDARR_VMAF_SCORE tag. It does not encode, remux or replace anything.
-// Path: Input File, Mark encoded file (Flow Variable encodedFile = the input file), Read Source File Tag (sets the Flow Variable sourceFile; fails the job when the tag is missing, when no file exists at that path on the node running it, or when that file is the working file itself), Set working file to source, so the next checks read the source's video codec: av1 goes to a node tagged vmaf,av1, msmpeg4v3 to a node tagged vmaf,mpeg4v3, everything else to a node tagged vmaf (Tags: Worker Type, GPU worker). Set working file to encode switches back, then Check Video Resolution and Check 10 Bit Video (the same branching as the Encoder's VMAF branch), one of four Run VMAF Quality Check nodes with Reference file {{{args.variables.user.sourceFile}}}, then Tag VMAF Score on both the pass and the fail output (the score is recorded either way; Run VMAF's minimums are left at the plugin defaults and only decide which output is used).
+// Path: Input File, Mark encoded file (Flow Variable encodedFile = the input file), Read Source File Tag (sets the Flow Variable sourceFile; fails the job when the tag is missing, when no file exists at that path on the node running it, or when that file is the working file itself), Set working file to source, so the next checks read the source's video codec: av1 goes to a node tagged vmaf,av1, msmpeg4v3, msmpeg4v2, msmpeg4v1 and h263 to a node tagged vmaf,cpudecode (a node that scores these on the CPU), everything else to a node tagged vmaf (Tags: Worker Type, GPU worker). Set working file to encode switches back, then Check Video Resolution and Check 10 Bit Video (the same branching as the Encoder's VMAF branch), one of four Run VMAF Quality Check nodes with Reference file {{{args.variables.user.sourceFile}}}, then Tag VMAF Score on both the pass and the fail output (the score is recorded either way; Run VMAF's minimums are left at the plugin defaults and only decide which output is used).
 // The file scored and tagged is the input file itself (no copy into the work folder), so Tag VMAF Score edits the library file in place with mkvpropedit; it keeps the file's other TDARR_ tags and does not touch streams. Matroska files only.
 // details() carries the flow's own _id (the first field below), as the other templates do. Adding this file from Add Flow > Local was reported to prompt Replace when a flow with this _id already exists.
 Object.defineProperty(exports, '__esModule', { value: true });
@@ -216,7 +216,7 @@ const details = () => ({
         }
       },
       {
-        "name": "Check MPEG4v3",
+        "name": "Check CPU decode codecs",
         "sourceRepo": "Community",
         "pluginName": "checkStreamProperty",
         "version": "1.0.0",
@@ -228,11 +228,11 @@ const details = () => ({
         },
         "inputsDB": {
           "streamType": "video",
-          "valuesToMatch": "msmpeg4v3"
+          "valuesToMatch": "msmpeg4v3,msmpeg4v2,msmpeg4v1,h263"
         }
       },
       {
-        "name": "Route to VMAF MPEG4v3 node",
+        "name": "Route to VMAF CPU decode node",
         "sourceRepo": "Community",
         "pluginName": "tagsWorkerType",
         "version": "1.0.0",
@@ -244,7 +244,7 @@ const details = () => ({
         },
         "inputsDB": {
           "requiredWorkerType": "GPU",
-          "requiredNodeTags": "vmaf,mpeg4v3"
+          "requiredNodeTags": "vmaf,cpudecode"
         }
       },
       {
