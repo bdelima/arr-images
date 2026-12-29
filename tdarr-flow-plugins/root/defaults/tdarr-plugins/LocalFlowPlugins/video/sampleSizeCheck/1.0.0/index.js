@@ -107,7 +107,7 @@ const details = () => ({
       tooltip: 'denoise_vaapi strength, 1 to 64.',
     },
     {
-      label: 'VAAPI device',
+      label: 'Encode device per node',
       name: 'device',
       type: 'string',
       defaultValue: '',
@@ -123,7 +123,7 @@ const details = () => ({
       defaultValue: '',
       inputUI: { type: 'textarea' },
       tooltip: 'One line per node, node=device:codecs, for example naples-local=/dev/dri/renderD128:vc1. Those codecs are '
-        + 'decoded on that device and encoded on the VAAPI device, instead of on the CPU. Keep it the same as on the '
+        + 'decoded on that device and encoded on the encode device, instead of on the CPU. Keep it the same as on the '
         + 'encoder nodes.',
     },
     {
@@ -199,13 +199,14 @@ const valueForNode = (text, node) => {
   return found;
 };
 
-// The "VAAPI device" input: node=device lines, or one path for every node. '' = no device named for this node.
+// The "Encode device per node" input (saved as "device"): node=device lines, or one path for every node.
+// '' = no device named for this node.
 const encodeDeviceFor = (text, node) => {
   const value = String(text === undefined || text === null ? '' : text).trim();
   if (!value.includes('=')) return value;
   const device = valueForNode(value, node);
   if (device && !/^\/dev\/dri\/renderD\d+$/.test(device)) {
-    throw new Error(`VAAPI device: "${device}" for ${node} is not a /dev/dri/renderD<number> path`);
+    throw new Error(`Encode device per node: "${device}" for ${node} is not a /dev/dri/renderD<number> path`);
   }
   return device;
 };
