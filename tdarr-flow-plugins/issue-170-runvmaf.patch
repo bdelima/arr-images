@@ -1,0 +1,208 @@
+diff --git a/tdarr-flow-plugins/root/defaults/tdarr-plugins/LocalFlowPlugins/video/runVmaf/1.0.0/index.js b/tdarr-flow-plugins/root/defaults/tdarr-plugins/LocalFlowPlugins/video/runVmaf/1.0.0/index.js
+index 9241536..e51ba33 100644
+--- a/tdarr-flow-plugins/root/defaults/tdarr-plugins/LocalFlowPlugins/video/runVmaf/1.0.0/index.js
++++ b/tdarr-flow-plugins/root/defaults/tdarr-plugins/LocalFlowPlugins/video/runVmaf/1.0.0/index.js
+@@ -62,6 +62,18 @@
+ // is the same. A GPU node whose CUDA run fails fails the job; it does not fall back to the CPU. Both paths need the
+ // ffmpeg-vmaf-cuda binary from the tdarr-vmaf-cuda overlay (Tdarr's own ffmpeg has no libvmaf filter).
+ //
++// GPU only: with "GPU only" on, a run that would take the CPU path (no GPU device file, or a file that has to be cropped and has
++// no NVDEC decoder in the table) fails the job, so a job routed to the wrong node shows as not scored instead of being scored on
++// the CPU. Off (the default), the CPU path is used as above.
++//
++// Per-node GPU: the environment variable VMAF_NODE_GPU_DEVICE, set on a node, replaces the "GPU device file" input on that node.
++// VMAF_NODE_CUDA_DEVICE (a GPU UUID from `nvidia-smi -L`) is given to ffmpeg as CUDA_VISIBLE_DEVICES, which pins the GPU path
++// to that card whatever the device numbering is. The lock file is still one for all cards.
++//
++// Keeping the per-frame log: with a folder in "Keep the per-frame log", libvmaf's JSON log of a scored run is also written there,
++// gzipped, as <original file name>-<job id>-<time>.vmaf.json.gz. Nothing here removes old ones. A log that cannot be saved is a
++// warning in the job log, not a failure.
++//
+ // Scoring every Nth frame (CPU path only): the input "CPU path: score every Nth frame" (default 1 = every frame) passes n_subsample=N to
+ // libvmaf, which then scores frame 0, N, 2N and so on. Both files are still decoded in full, so the run is not N times faster. Measured on 60 s
+ // of one 1080p episode, 16 threads: every 2nd frame took 56% of the CPU time and 64% of the wall time, every 4th 35% and 52%; the mean moved by
+@@ -130,6 +142,13 @@
+ // geom2=padcrop:L,T,R,B when both files are cropped), then geomsrc=tag or geomsrc=centered for where the margins came from.
+ // geomsrc=tag is written whenever the tags were used, also when they are 0,0,0,0 and nothing was cropped; geomsrc=centered only when a
+ // centered crop was made. Example: mean=95.12;min=81.3;p1=90.4;below60=0;below70=2;below75=5;geom=padcrop:4,264,4,264;geomsrc=tag
++//
++// Cropped width that is not a multiple of 8 (tags only, GPU path): NVDEC's -crop is reported unreliable there (a 1920 wide H.264
++// reference cropped to 1916 scored 48.5, uncropped 95.9; issue #170). When TDARR_CROP would leave the reference such a width, the
++// reference is not cropped. If TDARR_PAD covers the crop on every side, the working file is cropped by TDARR_PAD minus TDARR_CROP
++// instead, back to the reference's full frame (the bars are then part of the score), and the marker gets geomref=uncropped.
++// Otherwise the file is not scored. The CPU path crops with the crop filter and is not affected. A centered crop with no tags is
++// not affected either.
+ 
+ const details = () => ({
+   name: 'Run VMAF Quality Check',
+@@ -307,7 +326,25 @@ const details = () => ({
+       defaultValue: '/dev/nvidiactl',
+       inputUI: { type: 'text' },
+       tooltip: 'If this file exists on the node (inside the container), the NVIDIA GPU path is used: libvmaf_cuda, under the lock. '
+-        + 'If not, the CPU path is used. /dev/nvidiactl is there when the container has the NVIDIA runtime.',
++        + 'If not, the CPU path is used. /dev/nvidiactl is there when the container has the NVIDIA runtime. A node with the '
++        + 'environment variable VMAF_NODE_GPU_DEVICE uses that path instead.',
++    },
++    {
++      name: 'gpuOnly',
++      label: 'GPU only: fail instead of scoring on the CPU',
++      type: 'boolean',
++      defaultValue: 'false',
++      inputUI: { type: 'switch' },
++      tooltip: 'On: a run that would be scored on the CPU fails the job. Leave it off on a route that is meant to score on the CPU.',
++    },
++    {
++      name: 'keepLogDir',
++      label: 'Keep the per-frame log: folder',
++      type: 'string',
++      defaultValue: '',
++      inputUI: { type: 'text' },
++      tooltip: 'Folder (inside the container) to save each scored run\'s per-frame JSON log to, gzipped. Nothing here deletes old '
++        + 'logs. Empty: the log is not kept.',
+     },
+     {
+       name: 'cpuPercent',
+@@ -757,6 +794,21 @@ const planTagGeometry = (ref, dist, cropText, padText) => {
+   return { kind: 'crop', ref: isZero(crop) ? null : crop, dist: isZero(pad) ? null : pad, width: refW, height: refH };
+ };
+ 
++// For a tag plan whose cropped reference width NVDEC cannot be trusted with: leave the reference whole and crop the working file
++// by (TDARR_PAD - TDARR_CROP) instead, which gives the reference's full frame. plan is planTagGeometry's { kind: 'crop' } result
++// with a reference crop, ref the reference's size. A mismatch when the pad does not cover the crop on every side.
++const uncropReference = (plan, ref) => {
++  const sides = ['left', 'top', 'right', 'bottom'];
++  const pad = plan.dist || { left: 0, top: 0, right: 0, bottom: 0 };
++  const extra = {};
++  sides.forEach((side) => { extra[side] = pad[side] - plan.ref[side]; });
++  if (sides.some((side) => extra[side] < 0)) {
++    return { kind: 'mismatch', reason: `TDARR_CROP leaves the reference ${plan.width} px wide, not a multiple of 8, which the GPU crop cannot be trusted with, and TDARR_PAD does not cover the crop, so the reference cannot stay whole` };
++  }
++  const none = sides.every((side) => extra[side] === 0);
++  return { kind: 'crop', ref: null, dist: none ? null : extra, width: ref.width, height: ref.height, uncropped: true };
++};
++
+ // ffmpeg's ffmetadata text: "KEY=value" lines before the first [SECTION], with \ = ; # and newline escaped by a backslash.
+ // Same as in Tag VMAF Score (copied there from Tag Output Metadata), so this plugin does not depend on another plugin file.
+ const parseFfmetadata = (text) => {
+@@ -869,7 +921,12 @@ const plugin = async (args) => {
+     }
+   };
+   const tempDir = String(args.inputs.tempDir).trim().replace(/\/+$/, '') || '/';
+-  const gpuDevice = String(args.inputs.gpuDevice).trim();
++  const nodeGpuDevice = String(process.env.VMAF_NODE_GPU_DEVICE || '').trim();
++  const gpuDevice = nodeGpuDevice || String(args.inputs.gpuDevice).trim();
++  const cudaDevice = String(process.env.VMAF_NODE_CUDA_DEVICE || '').trim();
++  if (cudaDevice !== '' && !/^[A-Za-z0-9-]+(,[A-Za-z0-9-]+)*$/.test(cudaDevice)) fail(`VMAF_NODE_CUDA_DEVICE "${cudaDevice}" is not a GPU UUID or number`);
++  const gpuOnly = String(args.inputs.gpuOnly) === 'true';
++  const keepLogDir = String(args.inputs.keepLogDir === undefined || args.inputs.keepLogDir === null ? '' : args.inputs.keepLogDir).trim();
+   const cpuPercent = num(args.inputs.cpuPercent);
+   const frameStep = num(args.inputs.frameStep);
+   const unscoredOutput = num(args.inputs.unscoredOutput);
+@@ -950,6 +1007,9 @@ const plugin = async (args) => {
+   // width and height are the size both end up at. geomSource says where the margins came from: 'tag', 'centered' or null.
+   const crops = { ref: null, dist: null, width: 0, height: 0 };
+   let geomSource = null;
++  let refUncropped = false;
++  const gpuDeviceThere = gpuDevice !== '' && fs.existsSync(gpuDevice);
++  if (nodeGpuDevice !== '') log(`VMAF_NODE_GPU_DEVICE is set on this node: the GPU device file is ${nodeGpuDevice}`);
+   {
+     const [refGeo, distGeo] = await Promise.all([reference, distorted].map((file) => probeVideoGeometry({
+       tdarrFfmpegPath: args.ffmpegPath, file, timeoutMs: 5 * 60 * 1000,
+@@ -982,6 +1042,12 @@ const plugin = async (args) => {
+           };
+         }
+       }
++      // NVDEC would do this crop only when this pair is going to be scored on the GPU (see the header)
++      if (haveTags && plan.kind === 'crop' && plan.ref && plan.width % 8 !== 0 && gpuDeviceThere
++        && CUVID_DECODERS[refGeo.codec] !== undefined && CUVID_DECODERS[distGeo.codec] !== undefined) {
++        plan = uncropReference(plan, refGeo);
++        refUncropped = plan.uncropped === true;
++      }
+       if (plan.kind === 'mismatch') {
+         const text = haveTags ? UNSCORED_TAG_TEXT : UNSCORED_TEXT;
+         log(`${haveTags ? 'the TDARR_CROP / TDARR_PAD tags do not fit the files' : 'frame sizes differ and the working file is not a centered crop or pad of the reference'}: ${plan.reason}; NOT scoring, `
+@@ -994,7 +1060,13 @@ const plugin = async (args) => {
+       }
+       geomSource = haveTags ? 'tag' : (plan.kind === 'crop' ? 'centered' : null);
+       const part = (m) => `top ${m.top}, bottom ${m.bottom}, left ${m.left}, right ${m.right} px`;
+-      if (plan.kind === 'same') {
++      if (refUncropped) {
++        log(`TDARR_CROP would leave the reference a width that is not a multiple of 8, so the reference is not cropped; `
++          + `${plan.dist ? `the working file is cropped by ${part(plan.dist)} back to the reference's ${refGeo.width}x${refGeo.height}` : `both are scored whole, ${refGeo.width}x${refGeo.height}`}`);
++        if (plan.dist) crops.dist = { ...plan.dist, codec: distGeo.codec };
++        crops.width = plan.width;
++        crops.height = plan.height;
++      } else if (plan.kind === 'same') {
+         log(`both files are ${refGeo.width}x${refGeo.height}`);
+       } else if (!plan.ref && !plan.dist) {
+         log(`both files are ${refGeo.width}x${refGeo.height}; the tags say nothing is cropped or padded`);
+@@ -1021,7 +1093,6 @@ const plugin = async (args) => {
+   }
+ 
+   // Which way to score: the GPU path when the node has the NVIDIA device file, otherwise the CPU path. Decided once, here.
+-  const gpuDeviceThere = gpuDevice !== '' && fs.existsSync(gpuDevice);
+   // a file that has to be cropped is cropped by its NVDEC decoder on the GPU path; if one of them has none, the CPU path crops it
+   const cropSides = ['ref', 'dist'].filter((side) => crops[side]);
+   const noDecoder = cropSides.filter((side) => CUVID_DECODERS[crops[side].codec] === undefined);
+@@ -1030,6 +1101,10 @@ const plugin = async (args) => {
+     log(`no NVDEC decoder in this plugin's table for ${noDecoder.map((side) => `the codec "${crops[side].codec}" of the ${side === 'ref' ? 'reference' : 'working file'}`).join(' and ')}, `
+       + 'which has to be cropped, so this pair is scored on the CPU path for this run');
+   }
++  if (gpuOnly && !useGpu) {
++    releaseReservation();
++    fail(`"GPU only" is on and this file would be scored on the CPU: ${gpuDeviceThere ? 'a file that has to be cropped has no NVDEC decoder in the plugin table' : gpuDevice === '' ? 'no GPU device file is set' : `${gpuDevice} does not exist on this node`}`);
++  }
+   // the lock this run waits for: the GPU lock, or on the CPU path the CPU lock (one CPU score per node at a time)
+   const runLock = useGpu ? lockFile : cpuLockFile;
+   if (runLock !== '') {
+@@ -1136,10 +1211,11 @@ const plugin = async (args) => {
+   // figures. This step writes no output file (ffmpeg runs with -f null), so it must not name the working file there: a finished
+   // file would be read as a growing output and show nonsense like C:5000%. A path that never exists makes the helper send 0.
+   const noOutputFile = `${vmafLog}.no-output-file`;
++  if (useGpu && cudaDevice !== '') log(`VMAF_NODE_CUDA_DEVICE is set on this node: CUDA_VISIBLE_DEVICES=${cudaDevice}`);
+   const cli = new CLI({
+     cli: runLock !== '' ? flockPath : ffmpegPath,
+     spawnArgs: runLock !== '' ? [runLock, ffmpegPath, ...ffArgs] : ffArgs,
+-    spawnOpts: {},
++    spawnOpts: useGpu && cudaDevice !== '' ? { env: { ...process.env, CUDA_VISIBLE_DEVICES: cudaDevice } } : {},
+     jobLog: args.jobLog,
+     outputFilePath: noOutputFile,
+     inputFileObj: args.inputFileObj,
+@@ -1197,6 +1273,21 @@ const plugin = async (args) => {
+     const { frames, pooled } = await readVmafLog(vmafLog);
+     if (frames.length === 0) fail(`no per-frame vmaf scores in ${vmafLog}`);
+ 
++    if (keepLogDir !== '') {
++      try {
++        const zlib = require('zlib');
++        const pipeline = require('util').promisify(require('stream').pipeline);
++        fs.mkdirSync(keepLogDir, { recursive: true });
++        const name = path.parse(String(originalFile || distorted)).name.slice(0, 120);
++        const jobId = String((args.job && args.job.jobId) || process.pid);
++        const kept = path.join(keepLogDir, `${name}-${jobId}-${Date.now()}.vmaf.json.gz`);
++        await pipeline(fs.createReadStream(vmafLog), zlib.createGzip(), fs.createWriteStream(kept));
++        log(`per-frame log saved: ${kept}`);
++      } catch (e) {
++        log(`warning: could not save the per-frame log in ${keepLogDir}: ${e.message}`);
++      }
++    }
++
+     const n = frames.length;
+     const sorted = Float64Array.from(frames).sort();
+     const mean = Number.isFinite(pooled.mean) ? pooled.mean : frames.reduce((a, b) => a + b, 0) / n;
+@@ -1240,6 +1331,7 @@ const plugin = async (args) => {
+     const marginsText = (m) => `${m.left},${m.top},${m.right},${m.bottom}`;
+     if (crops.ref) geomFields.push(`geom=refcrop:${marginsText(crops.ref)}`);
+     if (crops.dist) geomFields.push(`${crops.ref ? 'geom2' : 'geom'}=padcrop:${marginsText(crops.dist)}`);
++    if (refUncropped) geomFields.push('geomref=uncropped');
+     if (geomSource) geomFields.push(`geomsrc=${geomSource}`);
+     if (geomFields.length > 0) args.variables.user.vmafGeom = geomFields.join(';');
+     else delete args.variables.user.vmafGeom;
+@@ -1282,6 +1374,6 @@ const plugin = async (args) => {
+ };
+ 
+ module.exports = {
+-  details, plugin, retimeFilter, checkScores, parseWorstSeconds, parseWorstCount, clock, findWorstWindows, parseFrameCount, countVideoFrames, planGeometry, planTagGeometry, parseMargins, readGlobalTags, probeVideoGeometry,
++  details, plugin, retimeFilter, checkScores, parseWorstSeconds, parseWorstCount, clock, findWorstWindows, parseFrameCount, countVideoFrames, planGeometry, planTagGeometry, uncropReference, parseMargins, readGlobalTags, probeVideoGeometry,
+   CUVID_DECODERS, UNSCORED_TEXT, UNSCORED_TAG_TEXT,
+ };
