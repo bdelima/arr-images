@@ -263,13 +263,16 @@ const plugin = async (args) => {
     if (sourceCache.has(t)) return sourceCache.get(t);
     const from = startTime + t;
     const out = await run(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${from}%+${span + 20}`,
-      '-show_entries', 'packet=pts_time,size', '-of', 'csv=p=0', file]);
+      '-show_entries', 'packet=pts_time,dts_time,size', '-of', 'csv=p=0', file]);
     let bytes = 0;
     let count = 0;
     out.split('\n').forEach((line) => {
-      const [pts, size] = line.split(',');
-      const p = Number(pts);
-      if (pts !== 'N/A' && p >= from - 0.001 && p < from + span - 0.001 && Number(size) > 0) {
+      // ffprobe prints the columns in its own order: pts_time, dts_time, size. Some files have packets with no pts
+      // (VC-1 kept the Video for Windows way in Matroska, for one), so the dts stands in for it.
+      const [pts, dts, size] = line.split(',');
+      const stamp = pts === 'N/A' ? dts : pts;
+      const p = Number(stamp);
+      if (stamp !== 'N/A' && p >= from - 0.001 && p < from + span - 0.001 && Number(size) > 0) {
         bytes += Number(size);
         count += 1;
       }
