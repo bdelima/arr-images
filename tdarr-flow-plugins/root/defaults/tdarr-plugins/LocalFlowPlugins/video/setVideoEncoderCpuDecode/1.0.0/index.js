@@ -16,7 +16,9 @@
  *
  * Denoising. Only when the Flow Variable user.denoise is 'true' (Sample Size Check sets it). The hardware denoiser is added to
  * the encode (denoise_vaapi or vpp_qsv; a file marked this way fails the job with any other encoder), and, the first time,
- * the same ffmpeg run also writes the denoised source as a high quality reference for Run VMAF, from one decode:
+ * the same ffmpeg run also writes the denoised source as a high quality reference for Run VMAF, from one decode. The strength
+ * is the one Sample Size Check chose (Flow Variables user.denoiseVaapi and user.denoiseQsv), so it is set in that plugin only;
+ * without the variables it is 64 (VAAPI) or 100 (QSV).
  *
  *   <working file name>-denoised-ref.mkv, in the folder of the working file (the video-only source)
  *
@@ -252,22 +254,6 @@ const details = () => ({
       tooltip: 'Specify whether to force encoding if stream already has the target codec',
     },
     {
-      label: 'VAAPI denoise strength',
-      name: 'vaapiDenoise',
-      type: 'number',
-      defaultValue: '64',
-      inputUI: { type: 'text' },
-      tooltip: 'Only for files marked for denoising: denoise_vaapi strength, 1 to 64. Keep it the same as Sample Size Check.',
-    },
-    {
-      label: 'QSV denoise strength',
-      name: 'qsvDenoise',
-      type: 'number',
-      defaultValue: '100',
-      inputUI: { type: 'text' },
-      tooltip: 'Only for files marked for denoising: vpp_qsv denoise strength, 1 to 100.',
-    },
-    {
       label: 'VAAPI reference quality',
       name: 'vaapiRefQuality',
       type: 'number',
@@ -419,7 +405,8 @@ const addDenoise = async (args, stream, encoder) => {
     throw new Error(`Set Video Encoder (CPU Decode List): this file needs denoising, which needs hevc_vaapi or hevc_qsv, `
       + `not "${encoder}"`);
   }
-  const strength = isVaapi ? within(args.inputs.vaapiDenoise, 64, 64) : within(args.inputs.qsvDenoise, 100, 100);
+  const user = args.variables.user || {};
+  const strength = isVaapi ? within(user.denoiseVaapi, 64, 64) : within(user.denoiseQsv, 100, 100);
 
   // the upload filter of the CPU decode path comes before the denoiser
   const chain = [];
