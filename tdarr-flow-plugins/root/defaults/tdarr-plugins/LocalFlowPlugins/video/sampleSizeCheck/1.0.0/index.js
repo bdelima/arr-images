@@ -3,20 +3,28 @@
  *
  * Before a whole file is encoded, encodes short clips spread over it on VAAPI, at the baseline quality (the best tier's),
  * and compares their size with the same stretches of the source. It is for grainy sources, which a re-encode can make bigger
- * than they were.
+ * than they were, or only a little smaller.
  *
- *   1. Plain check: "Plain clips" clips (10). At or under "Size target" percent of the source: encode as usual.
- *   2. Over it: the same clips again with the VAAPI denoiser. The denoiser is used only if they are at least "Minimum denoise
- *      saving" percent smaller than the plain ones. This decides the denoiser and nothing else.
- *   3. "Denoise clips" clips (30, the plain ones among them) are encoded, with the denoiser if step 2 chose it and without it
+ *   1. Plain check: "Plain clips" clips (10). At or under "Middle band" percent of the source (50): encode as usual.
+ *   2. Middle band (over that, at or under "Size target"): the file fits, but is still large. The same clips again with the
+ *      VAAPI denoiser at the middle band strength (32). It is used only if the denoised clips are smaller by at least
+ *      "Middle band minimum saving" points of the source (15), for example 70% plain and 52% denoised is 18 points. Either
+ *      way the file is encoded, at the usual quality number.
+ *   3. Rescue (over "Size target"): the same clips again with the denoiser at the rescue strength (64). It is used only if
+ *      they are at least "Rescue minimum saving" percent smaller than the plain ones. This decides the denoiser and nothing
+ *      else.
+ *   4. Rescue only: "Denoise clips" clips (30, the plain ones among them) are encoded, with the denoiser if step 2 chose it and without it
  *      if not. Over the target, the quality number goes up one step at a time, up to "Maximum quality offset", until they
  *      fit. Nothing fits: output 2.
  *
  * Each size is all the encoded clips together against all the source clips together (bytes per frame), so a high bitrate
  * stretch counts for more than a quiet one.
  *
- * It sets two Flow Variables, which carry across Go To Flow:
+ * It sets these Flow Variables, which carry across Go To Flow:
  *   user.denoise          'true' when the encode is to use the denoiser (Set Video Encoder (CPU Decode List) and Run VMAF read it), else 'false'
+ *   user.denoiseVaapi     the strength the encoder uses with VAAPI (1 to 64); empty when not denoising
+ *   user.denoiseQsv       the strength the encoder uses with QSV (1 to 100); empty when not denoising. The samples are VAAPI
+ *                         only, and the QSV values are not measured: they are starting guesses.
  *   user.sizeCheckOffset  the number of steps to add to the quality number. Set Quality With Tier Offset adds it on top
  *                         of the tier's offset; there is nothing to wire.
  *
@@ -49,6 +57,40 @@ const details = () => ({
       tooltip: 'The samples must be at or under this percentage of the source.',
     },
     {
+      label: 'Middle band: plain size over (percent of source)',
+      name: 'middleFrom',
+      type: 'number',
+      defaultValue: '50',
+      inputUI: { type: 'text' },
+      tooltip: 'Plain samples over this, and at or under the size target, are also tried with the middle band denoiser. '
+        + 'Set it to the size target or higher to turn the middle band off.',
+    },
+    {
+      label: 'Middle band minimum saving (points of source)',
+      name: 'middleMinSaving',
+      type: 'number',
+      defaultValue: '15',
+      inputUI: { type: 'text' },
+      tooltip: 'Plain size minus denoised size, both as percent of the source: 70% plain and 52% denoised is 18 points. '
+        + 'Under this, the file is encoded without denoising.',
+    },
+    {
+      label: 'Middle band denoise strength (VAAPI)',
+      name: 'middleDenoise',
+      type: 'number',
+      defaultValue: '32',
+      inputUI: { type: 'text' },
+      tooltip: 'denoise_vaapi strength, 1 to 64.',
+    },
+    {
+      label: 'Middle band denoise strength (QSV)',
+      name: 'middleQsvDenoise',
+      type: 'number',
+      defaultValue: '50',
+      inputUI: { type: 'text' },
+      tooltip: 'vpp_qsv denoise strength, 1 to 100, for a middle band file encoded with QSV. A guess, not measured.',
+    },
+    {
       label: 'Plain clips',
       name: 'plainClips',
       type: 'number',
@@ -74,12 +116,13 @@ const details = () => ({
       tooltip: 'Length of each clip.',
     },
     {
-      label: 'Minimum denoise saving (percent)',
+      label: 'Rescue minimum saving (percent smaller than plain)',
       name: 'minSaving',
       type: 'number',
       defaultValue: '15',
       inputUI: { type: 'text' },
-      tooltip: 'The denoised clips must be at least this much smaller than the same plain clips, or the denoiser is not used.',
+      tooltip: 'Only over the size target: the denoised clips must be at least this much smaller than the same plain clips, '
+        + 'or the denoiser is not used.',
     },
     {
       label: 'Maximum quality offset',
@@ -99,12 +142,20 @@ const details = () => ({
         + 'are not applied here; the Encoder adds them to the offset found.',
     },
     {
-      label: 'Denoise strength',
+      label: 'Rescue denoise strength (VAAPI)',
       name: 'denoise',
       type: 'number',
       defaultValue: '64',
       inputUI: { type: 'text' },
-      tooltip: 'denoise_vaapi strength, 1 to 64.',
+      tooltip: 'Over the size target: denoise_vaapi strength, 1 to 64.',
+    },
+    {
+      label: 'Rescue denoise strength (QSV)',
+      name: 'qsvDenoise',
+      type: 'number',
+      defaultValue: '100',
+      inputUI: { type: 'text' },
+      tooltip: 'Over the size target: vpp_qsv denoise strength, 1 to 100, for a file encoded with QSV. Not measured.',
     },
     {
       label: 'Encode device per node',
@@ -253,6 +304,8 @@ const plugin = async (args) => {
   if (!args.variables.user) args.variables.user = {};
   const user = args.variables.user;
   user.denoise = 'false';
+  user.denoiseVaapi = '';
+  user.denoiseQsv = '';
   user.sizeCheckOffset = '0';
   const done = (outputNumber) => ({ outputFileObj: args.inputFileObj, outputNumber, variables: args.variables });
 
@@ -279,7 +332,21 @@ const plugin = async (args) => {
   const target = num(args.inputs.sizeTarget, 90, 1, 1000);
   const minSaving = num(args.inputs.minSaving, 15, 0, 100);
   const maxOffset = Math.round(num(args.inputs.maxOffset, 8, 0, 30));
-  const strength = Math.round(num(args.inputs.denoise, 64, 1, 64));
+  const rescue = {
+    vaapi: Math.round(num(args.inputs.denoise, 64, 1, 64)),
+    qsv: Math.round(num(args.inputs.qsvDenoise, 100, 1, 100)),
+  };
+  const middle = {
+    vaapi: Math.round(num(args.inputs.middleDenoise, 32, 1, 64)),
+    qsv: Math.round(num(args.inputs.middleQsvDenoise, 50, 1, 100)),
+  };
+  const middleFrom = num(args.inputs.middleFrom, 50, 0, 1000);
+  const middleMinSaving = num(args.inputs.middleMinSaving, 15, 0, 100);
+  const useDenoiser = (strengths) => {
+    user.denoise = 'true';
+    user.denoiseVaapi = String(strengths.vaapi);
+    user.denoiseQsv = String(strengths.qsv);
+  };
   const plainCount = Math.round(num(args.inputs.plainClips, 10, 1, 500));
   const denoiseCount = Math.max(plainCount, Math.round(num(args.inputs.denoiseClips, 30, 1, 500)));
   const frames = Math.max(1, Math.round(num(args.inputs.clipSeconds, 10, 1, 120) * fps));
@@ -344,12 +411,12 @@ const plugin = async (args) => {
     return bytes / count;
   };
 
-  // bytes per frame of one encoded clip
-  const encodeSize = async (t, denoise, qp) => {
+  // bytes per frame of one encoded clip; strength 0 = no denoiser
+  const encodeSize = async (t, strength, qp) => {
     const chain = [];
     if (cpuDecode) chain.push('format=nv12,hwupload');
     if (second) chain.push(`hwdownload,format=${upload},hwupload`);
-    if (denoise) chain.push(`denoise_vaapi=denoise=${strength}`);
+    if (strength) chain.push(`denoise_vaapi=denoise=${strength}`);
     await run(ffmpeg, ['-nostdin', '-v', 'error', '-y', ...hwArgs, '-ss', String(t), '-i', file, '-map', '0:v:0',
       ...(chain.length ? ['-vf', chain.join(',')] : []), '-frames:v', String(frames), '-c:v', 'hevc_vaapi',
       '-qp', String(qp), '-fps_mode', 'passthrough', clipFile]);
@@ -370,14 +437,14 @@ const plugin = async (args) => {
 
   const encodeCache = new Map();
   // percentage of the source that the clips at these times come to
-  const measure = async (times, denoise, qp) => {
+  const measure = async (times, strength, qp) => {
     let source = 0;
     let encoded = 0;
     for (let i = 0; i < times.length; i += 1) {
-      const key = `${times[i]}|${denoise}|${qp}`;
+      const key = `${times[i]}|${strength}|${qp}`;
       if (!encodeCache.has(key)) {
         // eslint-disable-next-line no-await-in-loop
-        encodeCache.set(key, await encodeSize(times[i], denoise, qp));
+        encodeCache.set(key, await encodeSize(times[i], strength, qp));
       }
       // eslint-disable-next-line no-await-in-loop
       source += await sourceSize(times[i]);
@@ -397,26 +464,40 @@ const plugin = async (args) => {
     + ` on ${device}; target ${target}% of the source`);
 
   try {
-    const plain = await measure(plainTimes, false, quality);
+    const plain = await measure(plainTimes, 0, quality);
     log(`plain, ${plainTimes.length} clips: ${pct(plain)}`);
-    if (plain <= target) {
+    if (plain <= Math.min(middleFrom, target)) {
       log('fits: encode without denoising');
       return done(1);
     }
 
-    const sample = await measure(plainTimes, true, quality);
+    if (plain <= target) {
+      const lighter = await measure(plainTimes, middle.vaapi, quality);
+      const points = plain - lighter;
+      log(`middle band (over ${middleFrom}%): denoised at ${middle.vaapi}, the same ${plainTimes.length} clips: `
+        + `${pct(lighter)}, ${points.toFixed(1)} points of the source smaller than plain`);
+      if (points >= middleMinSaving) {
+        useDenoiser(middle);
+        log(`fits: encode with denoising at strength ${middle.vaapi} (QSV ${middle.qsv})`);
+      } else {
+        log(`denoising saves less than ${middleMinSaving} points: encode without it`);
+      }
+      return done(1);
+    }
+
+    const sample = await measure(plainTimes, rescue.vaapi, quality);
     const saving = 100 * (1 - sample / plain);
-    log(`denoised, the same ${plainTimes.length} clips: ${pct(sample)}, ${pct(saving)} smaller than plain`);
+    log(`denoised at ${rescue.vaapi}, the same ${plainTimes.length} clips: ${pct(sample)}, ${pct(saving)} smaller than plain`);
     const denoise = saving >= minSaving;
     if (!denoise) log(`denoising saves less than ${minSaving}%: not used`);
     const kind = denoise ? 'denoised' : 'plain';
 
     for (let step = 0; step <= maxOffset && quality + step <= 51; step += 1) {
       // eslint-disable-next-line no-await-in-loop
-      const size = await measure(denoiseTimes, denoise, quality + step);
+      const size = await measure(denoiseTimes, denoise ? rescue.vaapi : 0, quality + step);
       log(`${kind}, ${denoiseTimes.length} clips, qp ${quality + step}: ${pct(size)}`);
       if (size <= target) {
-        user.denoise = denoise ? 'true' : 'false';
+        if (denoise) useDenoiser(rescue);
         user.sizeCheckOffset = String(step);
         log(`fits: encode ${denoise ? 'with' : 'without'} denoising, quality offset +${step}`);
         return done(1);
