@@ -102,6 +102,7 @@ const details = () => ({
         },
         "inputsDB": {
           "referenceFile": "{{{args.variables.user.sourceFile}}}",
+          "gpuDevice": "/dev/nvidiactl,/dev/dxg",
           "pixelFormat": "yuv420p"
         }
       },
@@ -118,6 +119,7 @@ const details = () => ({
         },
         "inputsDB": {
           "referenceFile": "{{{args.variables.user.sourceFile}}}",
+          "gpuDevice": "/dev/nvidiactl,/dev/dxg",
           "pixelFormat": "yuv420p10le"
         }
       },
@@ -134,6 +136,7 @@ const details = () => ({
         },
         "inputsDB": {
           "referenceFile": "{{{args.variables.user.sourceFile}}}",
+          "gpuDevice": "/dev/nvidiactl,/dev/dxg",
           "pixelFormat": "yuv420p",
           "model": "vmaf_4k_v0.6.1"
         }
@@ -151,6 +154,7 @@ const details = () => ({
         },
         "inputsDB": {
           "referenceFile": "{{{args.variables.user.sourceFile}}}",
+          "gpuDevice": "/dev/nvidiactl,/dev/dxg",
           "pixelFormat": "yuv420p10le",
           "model": "vmaf_4k_v0.6.1"
         }
