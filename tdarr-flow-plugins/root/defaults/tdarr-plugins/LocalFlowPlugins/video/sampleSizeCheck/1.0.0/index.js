@@ -111,9 +111,10 @@ const details = () => ({
       name: 'device',
       type: 'string',
       defaultValue: '',
-      inputUI: { type: 'text' },
-      tooltip: 'For example /dev/dri/renderD129. Empty: the first render device. Set it on a node with two GPUs, where the '
-        + 'first one may not be the one to encode on.',
+      inputUI: { type: 'textarea' },
+      tooltip: 'For a node with two GPUs: one line per node, node=device, for example naples-local=/dev/dri/renderD129. '
+        + 'A node with no line uses the first render device. A device path on its own applies to every node. Empty: the '
+        + 'first render device.',
     },
     {
       label: 'Decode on a second GPU',
@@ -188,14 +189,31 @@ const spreadWith = (n, duration, span, keep) => {
   return out;
 };
 
-// "node=device:codecs" lines (new line or ;): the device that decodes this codec on this node, or ''.
-// Keep the rules the same as in Set Video Encoder (CPU Decode List).
-const secondGpuFor = (text, node, codec) => {
-  let value = '';
+// "node=value" lines (new line or ;) -> the value for this node, or ''. Node names compare without case.
+const valueForNode = (text, node) => {
+  let found = '';
   String(text === undefined || text === null ? '' : text).split(/[\n;]+/).forEach((line) => {
     const at = line.indexOf('=');
-    if (at > 0 && node && line.slice(0, at).trim().toLowerCase() === node.toLowerCase()) value = line.slice(at + 1).trim();
+    if (at > 0 && node && line.slice(0, at).trim().toLowerCase() === node.toLowerCase()) found = line.slice(at + 1).trim();
   });
+  return found;
+};
+
+// The "VAAPI device" input: node=device lines, or one path for every node. '' = no device named for this node.
+const encodeDeviceFor = (text, node) => {
+  const value = String(text === undefined || text === null ? '' : text).trim();
+  if (!value.includes('=')) return value;
+  const device = valueForNode(value, node);
+  if (device && !/^\/dev\/dri\/renderD\d+$/.test(device)) {
+    throw new Error(`VAAPI device: "${device}" for ${node} is not a /dev/dri/renderD<number> path`);
+  }
+  return device;
+};
+
+// "node=device:codecs" lines: the device that decodes this codec on this node, or ''.
+// Keep the rules the same as in Set Video Encoder (CPU Decode List).
+const secondGpuFor = (text, node, codec) => {
+  const value = valueForNode(text, node);
   if (!value) return '';
   const at = value.indexOf(':');
   const device = (at === -1 ? value : value.slice(0, at)).trim();
@@ -268,7 +286,9 @@ const plugin = async (args) => {
 
   const quality = Math.round(num(args.inputs.baseQuality, 20, 1, 51));
 
-  let device = String(args.inputs.device || '').trim();
+  const node = String((args.configVars && args.configVars.config && args.configVars.config.nodeName)
+    || (args.config && args.config.nodeName) || '').trim();
+  let device = encodeDeviceFor(args.inputs.device, node);
   if (device === '') {
     let found = [];
     try {
@@ -279,8 +299,6 @@ const plugin = async (args) => {
 
   // the same rules as the encoder node: a line for this node and codec wins over the CPU list
   const codec = String(video.codec_name).toLowerCase();
-  const node = String((args.configVars && args.configVars.config && args.configVars.config.nodeName)
-    || (args.config && args.config.nodeName) || '').trim();
   const second = secondGpuFor(args.inputs.decodeDevices, node, codec);
 
   const cpuDecode = !second
