@@ -2,8 +2,8 @@
 /* eslint-disable no-template-curly-in-string */
 /* eslint-disable import/prefer-default-export */
 // VMAF Scoring Flow (new flow, 2026-11-19): scores a finished file against the file named by its own TDARR_SOURCE_FILE tag and writes the result into the finished file's TDARR_VMAF_SCORE tag. It does not encode, remux or replace anything.
-// Path: Input File, Mark encoded file (Flow Variable encodedFile = the input file), Read Source File Tag (sets the Flow Variable sourceFile; fails the job when the tag is missing, when no file exists at that path on the node running it, or when that file is the working file itself), Set working file to source, so the next checks read the source's video codec: av1 goes to a node tagged vmaf,av1, msmpeg4v3 to a node tagged vmaf,mpeg4v3, everything else to a node tagged vmaf (Tags: Worker Type, GPU worker). Set working file to encode switches back, then Check Video Resolution and Check 10 Bit Video (the same branching as the Encoder's VMAF branch), one of four Run VMAF Quality Check nodes with Reference file {{{args.variables.user.sourceFile}}}, then Tag VMAF Score on both the pass and the fail output (the score is recorded either way; Run VMAF's minimums are left at the plugin defaults and only decide which output is used).
-// The file scored and tagged is the input file itself (no copy into the work folder), so Tag VMAF Score edits the library file in place with mkvpropedit; it keeps the file's other TDARR_ tags and does not touch streams. Matroska files only.
+// Path: Input File, Route to VMAF node (Tags: Worker Type, CPU or GPU worker on a node tagged vmaf, so the reference is read where Run VMAF runs), Read Source File Tag (sets the Flow Variable sourceFile; fails the job when the tag is missing, when no file exists at that path on this node, or when that file is the working file itself), Check Video Resolution and Check 10 Bit Video (the same branching as the Encoder's VMAF branch), one of four Run VMAF Quality Check nodes with Reference file {{{args.variables.user.sourceFile}}}, then Tag VMAF Score on both the pass and the fail output (the score is recorded either way; Run VMAF's minimums are left at the plugin defaults and only decide which output is used).
+// The working file is the input file itself (no copy into the work folder), so Tag VMAF Score edits the library file in place with mkvpropedit; it keeps the file's other TDARR_ tags and does not touch streams. Matroska files only.
 // details() carries the flow's own _id (the first field below), as the other templates do. Adding this file from Add Flow > Local was reported to prompt Replace when a flow with this _id already exists.
 Object.defineProperty(exports, '__esModule', { value: true });
 exports.details = void 0;
@@ -22,23 +22,23 @@ const details = () => ({
         "id": "rsInput",
         "position": {
           "x": 0,
-          "y": -132
+          "y": 0
         }
       },
       {
-        "name": "Route to av1 VMAF node",
+        "name": "Route to VMAF node",
         "sourceRepo": "Community",
         "pluginName": "tagsWorkerType",
         "version": "1.0.0",
         "fpEnabled": true,
         "id": "rsRoute",
         "position": {
-          "x": -156,
-          "y": 108
+          "x": 0,
+          "y": 72
         },
         "inputsDB": {
-          "requiredWorkerType": "GPU",
-          "requiredNodeTags": "vmaf,av1"
+          "requiredWorkerType": "CPUorGPU",
+          "requiredNodeTags": "vmaf"
         }
       },
       {
@@ -50,7 +50,7 @@ const details = () => ({
         "id": "rsReadSrc",
         "position": {
           "x": 0,
-          "y": -60
+          "y": 144
         }
       },
       {
@@ -98,7 +98,7 @@ const details = () => ({
         "id": "rsVmaf8",
         "position": {
           "x": -240,
-          "y": 420
+          "y": 408
         },
         "inputsDB": {
           "referenceFile": "{{{args.variables.user.sourceFile}}}",
@@ -147,7 +147,7 @@ const details = () => ({
         "id": "rsVmaf4k10",
         "position": {
           "x": 336,
-          "y": 420
+          "y": 408
         },
         "inputsDB": {
           "referenceFile": "{{{args.variables.user.sourceFile}}}",
@@ -166,204 +166,29 @@ const details = () => ({
           "x": 48,
           "y": 504
         }
-      },
-      {
-        "name": "Mark encoded file",
-        "sourceRepo": "Community",
-        "pluginName": "setFlowVariable",
-        "version": "1.0.0",
-        "fpEnabled": true,
-        "id": "dDKUaOtQJ",
-        "position": {
-          "x": 0,
-          "y": -96
-        },
-        "inputsDB": {
-          "variable": "encodedFile",
-          "value": "{{{args.inputFileObj._id}}}"
-        }
-      },
-      {
-        "name": "Set working file to source",
-        "sourceRepo": "Community",
-        "pluginName": "setWorkingFile",
-        "version": "1.0.0",
-        "fpEnabled": true,
-        "id": "yFy8L62Ra",
-        "position": {
-          "x": 0,
-          "y": -24
-        },
-        "inputsDB": {
-          "source": "customPath",
-          "customPath": "{{{args.variables.user.sourceFile}}}"
-        }
-      },
-      {
-        "name": "Check av1",
-        "sourceRepo": "Community",
-        "pluginName": "checkStreamProperty",
-        "version": "1.0.0",
-        "fpEnabled": true,
-        "id": "bXcJOIKDV",
-        "position": {
-          "x": 0,
-          "y": 12
-        },
-        "inputsDB": {
-          "streamType": "video",
-          "valuesToMatch": "av1"
-        }
-      },
-      {
-        "name": "Check MPEG4v3",
-        "sourceRepo": "Community",
-        "pluginName": "checkStreamProperty",
-        "version": "1.0.0",
-        "fpEnabled": true,
-        "id": "67-hpK2B2",
-        "position": {
-          "x": 192,
-          "y": 12
-        },
-        "inputsDB": {
-          "streamType": "video",
-          "valuesToMatch": "msmpeg4v3"
-        }
-      },
-      {
-        "name": "Route to VMAF MPEG4v3 node",
-        "sourceRepo": "Community",
-        "pluginName": "tagsWorkerType",
-        "version": "1.0.0",
-        "fpEnabled": true,
-        "id": "Zj8Xh5Ks4",
-        "position": {
-          "x": 144,
-          "y": 96
-        },
-        "inputsDB": {
-          "requiredWorkerType": "GPU",
-          "requiredNodeTags": "vmaf,mpeg4v3"
-        }
-      },
-      {
-        "name": "Route to VMAF any node",
-        "sourceRepo": "Community",
-        "pluginName": "tagsWorkerType",
-        "version": "1.0.0",
-        "fpEnabled": true,
-        "id": "J6gjNKEKS",
-        "position": {
-          "x": 312,
-          "y": 108
-        },
-        "inputsDB": {
-          "requiredWorkerType": "GPU",
-          "requiredNodeTags": "vmaf"
-        }
-      },
-      {
-        "name": "Set working file to encode",
-        "sourceRepo": "Community",
-        "pluginName": "setWorkingFile",
-        "version": "1.0.0",
-        "fpEnabled": true,
-        "id": "Bo_f-38uT",
-        "position": {
-          "x": 0,
-          "y": 180
-        },
-        "inputsDB": {
-          "source": "customPath",
-          "customPath": "{{{args.variables.user.encodedFile}}}"
-        }
       }
     ],
     "flowEdges": [
       {
         "source": "rsInput",
         "sourceHandle": "1",
-        "target": "dDKUaOtQJ",
-        "targetHandle": null,
-        "id": "HJ2r-T50-"
-      },
-      {
-        "source": "dDKUaOtQJ",
-        "sourceHandle": "1",
-        "target": "rsReadSrc",
-        "targetHandle": null,
-        "id": "kB383tqES"
-      },
-      {
-        "source": "rsReadSrc",
-        "sourceHandle": "1",
-        "target": "yFy8L62Ra",
-        "targetHandle": null,
-        "id": "Zaogoxfh7"
-      },
-      {
-        "source": "yFy8L62Ra",
-        "sourceHandle": "1",
-        "target": "bXcJOIKDV",
-        "targetHandle": null,
-        "id": "JtsVWe7NP"
-      },
-      {
-        "source": "bXcJOIKDV",
-        "sourceHandle": "1",
         "target": "rsRoute",
         "targetHandle": null,
-        "id": "3ZyFx8Tp3"
-      },
-      {
-        "source": "bXcJOIKDV",
-        "sourceHandle": "2",
-        "target": "67-hpK2B2",
-        "targetHandle": null,
-        "id": "thPsWIkJL"
-      },
-      {
-        "source": "67-hpK2B2",
-        "sourceHandle": "1",
-        "target": "Zj8Xh5Ks4",
-        "targetHandle": null,
-        "id": "gvxu62h-O"
-      },
-      {
-        "source": "67-hpK2B2",
-        "sourceHandle": "2",
-        "target": "J6gjNKEKS",
-        "targetHandle": null,
-        "id": "S_Hmz1Z4M"
+        "id": "rsE01"
       },
       {
         "source": "rsRoute",
         "sourceHandle": "1",
-        "target": "Bo_f-38uT",
+        "target": "rsReadSrc",
         "targetHandle": null,
-        "id": "hdaW16_BL"
+        "id": "rsE02"
       },
       {
-        "source": "Zj8Xh5Ks4",
-        "sourceHandle": "1",
-        "target": "Bo_f-38uT",
-        "targetHandle": null,
-        "id": "AWvGVWHnf"
-      },
-      {
-        "source": "J6gjNKEKS",
-        "sourceHandle": "1",
-        "target": "Bo_f-38uT",
-        "targetHandle": null,
-        "id": "5bD59dTv4"
-      },
-      {
-        "source": "Bo_f-38uT",
+        "source": "rsReadSrc",
         "sourceHandle": "1",
         "target": "rsRes",
         "targetHandle": null,
-        "id": "LCICFyyGz"
+        "id": "rsE03"
       },
       {
         "source": "rsRes",
