@@ -3,7 +3,16 @@
  *
  * A copy of Tdarr's Community plugin "Set Video Encoder" (ffmpegCommandSetVideoEncoder 1.0.0, HaveAGitGat/Tdarr_Plugins at
  * commit a4968bf, GPL-3.0, see ATTRIBUTION.md) with two additions: the input "CPU Decode Codecs", a list of source video
- * codecs that are always decoded on the CPU, and denoising for the files Sample Size Check marks.
+ * codecs that are always decoded on the CPU, denoising for the files Sample Size Check marks, and two settings for a node
+ * with two Intel GPUs.
+ *
+ * Two GPUs. Tdarr's helpers always use the lowest numbered /dev/dri/renderD* in the container. Two per-node inputs change
+ * that, both blank by default:
+ *   - "Encode device per node" (naples-local=/dev/dri/renderD129): every VAAPI command of that node uses this device,
+ *     whatever the encoder test picked. It does not apply to QSV or any other encoder.
+ *   - "Decode on a second GPU" (naples-local=/dev/dri/renderD128:vc1): on that node, the listed source codecs are decoded on
+ *     that device and encoded on the encode device, the frames going through system memory (hwdownload, hwupload). It is used
+ *     instead of the CPU for a codec that is also on the CPU list, needs Hardware Decoding on and a VAAPI encoder.
  *
  * Denoising. Only when the Flow Variable user.denoise is 'true' (Sample Size Check sets it). The hardware denoiser is added to
  * the encode (denoise_vaapi or vpp_qsv; a file marked this way fails the job with any other encoder), and, the first time,
@@ -214,6 +223,25 @@ const details = () => ({
         + 'with hwupload.',
     },
     {
+      label: 'Encode device per node',
+      name: 'encodeDevices',
+      type: 'string',
+      defaultValue: '',
+      inputUI: { type: 'textarea' },
+      tooltip: 'For a node with two GPUs: one line per node, node=device, for example naples-local=/dev/dri/renderD129. '
+        + 'VAAPI only. A node with no line uses the first render device, as before.',
+    },
+    {
+      label: 'Decode on a second GPU',
+      name: 'decodeDevices',
+      type: 'string',
+      defaultValue: '',
+      inputUI: { type: 'textarea' },
+      tooltip: 'One line per node, node=device:codecs, for example naples-local=/dev/dri/renderD128:vc1. Those codecs are '
+        + 'decoded on that device and encoded on the encode device. It is used instead of the CPU for a codec on both lists. '
+        + 'Needs Hardware Decoding on and a VAAPI encoder.',
+    },
+    {
       label: 'Force Encoding',
       name: 'forceEncoding',
       type: 'boolean',
@@ -271,6 +299,56 @@ const parseCodecList = (value) => (value === undefined || value === null ? '' : 
   .split(/[\s,;]+/)
   .map((codec) => codec.trim().toLowerCase())
   .filter((codec) => codec !== '');
+
+const RENDER_DEVICE = /^\/dev\/dri\/renderD\d+$/;
+
+const nodeNameOf = (args) => {
+  try {
+    return String((args.configVars && args.configVars.config && args.configVars.config.nodeName)
+      || (args.config && args.config.nodeName) || '').trim();
+  } catch (e) {
+    return '';
+  }
+};
+
+// "node=value" lines (new line or ;) -> the value for this node, or ''. Node names compare without case.
+const valueForNode = (text, node) => {
+  let found = '';
+  String(text === undefined || text === null ? '' : text).split(/[\n;]+/).forEach((line) => {
+    const at = line.indexOf('=');
+    if (at > 0 && node && line.slice(0, at).trim().toLowerCase() === node.toLowerCase()) found = line.slice(at + 1).trim();
+  });
+  return found;
+};
+
+const encodeDeviceFor = (text, node) => {
+  const device = valueForNode(text, node);
+  if (device && !RENDER_DEVICE.test(device)) {
+    throw new Error(`Encode device per node: "${device}" for ${node} is not a /dev/dri/renderD<number> path`);
+  }
+  return device;
+};
+
+// "/dev/dri/renderD128:vc1,h264" -> { device, codecs }, or null when the node has no line
+const decodeEntryFor = (text, node) => {
+  const value = valueForNode(text, node);
+  if (!value) return null;
+  const at = value.indexOf(':');
+  const device = (at === -1 ? value : value.slice(0, at)).trim();
+  const codecs = at === -1 ? [] : parseCodecList(value.slice(at + 1));
+  if (!RENDER_DEVICE.test(device) || codecs.length === 0) {
+    throw new Error(`Decode on a second GPU: "${value}" for ${node} is not device:codecs, for example /dev/dri/renderD128:vc1`);
+  }
+  return { device, codecs };
+};
+
+// the hardware decoding flags for the second GPU, and the filter that moves the frames to the encode device
+const secondGpuInputArgs = (device) => ['-init_hw_device', `vaapi=dec:${device}`, '-hwaccel', 'vaapi',
+  '-hwaccel_device', 'dec', '-hwaccel_output_format', 'vaapi'];
+const secondGpuFilter = (pixFmt) => `hwdownload,format=${/10/.test(String(pixFmt || '')) ? 'p010' : 'nv12'},hwupload`;
+
+const withDevice = (inputArgs, device) => (inputArgs || [])
+  .map((arg, i) => (inputArgs[i - 1] === '-hwaccel_device' ? device : arg));
 
 // the render device getEncoder chose for a VAAPI encoder is in its hardware decoding input arguments
 const deviceFromInputArgs = (inputArgs) => {
@@ -406,8 +484,14 @@ const plugin = async (args) => {
 
   // the hardware decoding input flags come before -i, so they are for the whole file: one stream on the list switches
   // them off for every stream of this job
-  const cpuDecode = args.variables.ffmpegCommand.streams.some(onList);
-  const hardwareDecoding = hardwareDecodingInput && !cpuDecode;
+  const node = nodeNameOf(args);
+  const encodeDevice = encodeDeviceFor(args.inputs.encodeDevices, node);
+  const second = decodeEntryFor(args.inputs.decodeDevices, node);
+  const onSecondGpu = (stream) => hardwareDecodingInput && second !== null && isEncoded(stream)
+    && second.codecs.includes(String(stream.codec_name).toLowerCase());
+  const useSecond = args.variables.ffmpegCommand.streams.some(onSecondGpu);
+  const cpuDecode = args.variables.ffmpegCommand.streams.some((s) => onList(s) && !onSecondGpu(s));
+  const hardwareDecoding = hardwareDecodingInput && !cpuDecode && !useSecond;
   // eslint-disable-next-line no-param-reassign
   args.variables.ffmpegCommand.hardwareDecoding = hardwareDecoding;
 
@@ -499,12 +583,42 @@ const plugin = async (args) => {
           }
         }
 
+        const isVaapiEncoder = String(encoderProperties.encoder).includes('vaapi');
+        const encoderInputArgs = isVaapiEncoder && encodeDevice
+          ? withDevice(encoderProperties.inputArgs, encodeDevice)
+          : encoderProperties.inputArgs;
+        if (encodeDevice && !isVaapiEncoder) {
+          args.jobLog(`Set Video Encoder (CPU Decode List): the encode device applies to VAAPI only, `
+            + `not ${encoderProperties.encoder}`);
+        }
+
         if (hardwareDecoding) {
-          stream.inputArgs.push(...encoderProperties.inputArgs);
+          stream.inputArgs.push(...encoderInputArgs);
         }
 
         if (encoderProperties.outputArgs) {
           stream.outputArgs.push(...encoderProperties.outputArgs);
+        }
+
+        // decode on the second GPU: its own flags, and the frames are moved to the encode device
+        if (useSecond && isVaapiEncoder) {
+          const overall = args.variables.ffmpegCommand.overallInputArguments;
+          if (initWasThere) {
+            throw new Error('Set Video Encoder (CPU Decode List): the input arguments already hold -init_hw_device; '
+              + 'decoding on a second GPU sets the devices itself');
+          }
+          const device = encodeDevice || deviceFromInputArgs(encoderProperties.inputArgs);
+          if (!initAdded) {
+            overall.push('-init_hw_device', device ? `vaapi=va:${device}` : 'vaapi=va', '-filter_hw_device', 'va');
+            initAdded = true;
+          }
+          stream.inputArgs.push(...secondGpuInputArgs(second.device));
+          stream.outputArgs.push(FILTER_FLAG, secondGpuFilter(stream.pix_fmt));
+          args.jobLog(`Set Video Encoder (CPU Decode List): video stream ${stream.index} is ${stream.codec_name}: decoded `
+            + `on ${second.device}, encoded on ${device || 'the default VAAPI device'}`);
+        } else if (useSecond) {
+          args.jobLog(`Set Video Encoder (CPU Decode List): decoding on a second GPU needs a VAAPI encoder, not `
+            + `${encoderProperties.encoder}; ${stream.codec_name} is decoded on the CPU`);
         }
 
         // the CPU decode path: nothing is added to the command unless this job has a stream on the list
@@ -526,7 +640,7 @@ const plugin = async (args) => {
                 initNoted = true;
               }
             } else if (!initAdded) {
-              const device = deviceFromInputArgs(encoderProperties.inputArgs);
+              const device = deviceFromInputArgs(encoderInputArgs);
               overall.push('-init_hw_device', device ? `vaapi=va:${device}` : 'vaapi=va', '-filter_hw_device', 'va');
               initAdded = true;
             }

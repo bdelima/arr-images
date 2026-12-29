@@ -112,7 +112,18 @@ const details = () => ({
       type: 'string',
       defaultValue: '',
       inputUI: { type: 'text' },
-      tooltip: 'For example /dev/dri/renderD129. Empty: the first render device, as Set Video Encoder picks it.',
+      tooltip: 'For example /dev/dri/renderD129. Empty: the first render device. Set it on a node with two GPUs, where the '
+        + 'first one may not be the one to encode on.',
+    },
+    {
+      label: 'Decode on a second GPU',
+      name: 'decodeDevices',
+      type: 'string',
+      defaultValue: '',
+      inputUI: { type: 'textarea' },
+      tooltip: 'One line per node, node=device:codecs, for example naples-local=/dev/dri/renderD128:vc1. Those codecs are '
+        + 'decoded on that device and encoded on the VAAPI device, instead of on the CPU. Keep it the same as on the '
+        + 'encoder nodes.',
     },
     {
       label: 'CPU Decode Codecs',
@@ -177,6 +188,24 @@ const spreadWith = (n, duration, span, keep) => {
   return out;
 };
 
+// "node=device:codecs" lines (new line or ;): the device that decodes this codec on this node, or ''.
+// Keep the rules the same as in Set Video Encoder (CPU Decode List).
+const secondGpuFor = (text, node, codec) => {
+  let value = '';
+  String(text === undefined || text === null ? '' : text).split(/[\n;]+/).forEach((line) => {
+    const at = line.indexOf('=');
+    if (at > 0 && node && line.slice(0, at).trim().toLowerCase() === node.toLowerCase()) value = line.slice(at + 1).trim();
+  });
+  if (!value) return '';
+  const at = value.indexOf(':');
+  const device = (at === -1 ? value : value.slice(0, at)).trim();
+  const codecs = (at === -1 ? '' : value.slice(at + 1)).toLowerCase().split(/[\s,]+/).filter((c) => c !== '');
+  if (!/^\/dev\/dri\/renderD\d+$/.test(device) || codecs.length === 0) {
+    throw new Error(`Decode on a second GPU: "${value}" for ${node} is not device:codecs, for example /dev/dri/renderD128:vc1`);
+  }
+  return codecs.includes(codec) ? device : '';
+};
+
 const ffprobeFor = (ffmpegPath) => {
   const path = require('path');
   const base = path.basename(String(ffmpegPath || ''));
@@ -213,7 +242,7 @@ const plugin = async (args) => {
   const ffprobe = ffprobeFor(ffmpeg);
 
   const info = JSON.parse(await run(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
-    'stream=codec_name,avg_frame_rate,r_frame_rate:format=duration,start_time', '-of', 'json', file]));
+    'stream=codec_name,pix_fmt,avg_frame_rate,r_frame_rate:format=duration,start_time', '-of', 'json', file]));
   const video = (info.streams || [])[0];
   if (!video) throw new Error(`Sample Size Check: ${file} has no video stream`);
   const fps = parseRate(video.avg_frame_rate) || parseRate(video.r_frame_rate);
@@ -248,12 +277,26 @@ const plugin = async (args) => {
     device = `/dev/dri/${found[0] || 'renderD128'}`;
   }
 
-  const cpuDecode = String(args.inputs.cpuDecodeCodecs || '').toLowerCase().split(/[\s,;]+/)
-    .includes(String(video.codec_name).toLowerCase());
-  const hwArgs = cpuDecode
-    ? ['-init_hw_device', `vaapi=va:${device}`, '-filter_hw_device', 'va']
-    : ['-init_hw_device', `vaapi=va:${device}`, '-hwaccel', 'vaapi', '-hwaccel_device', 'va',
+  // the same rules as the encoder node: a line for this node and codec wins over the CPU list
+  const codec = String(video.codec_name).toLowerCase();
+  const node = String((args.configVars && args.configVars.config && args.configVars.config.nodeName)
+    || (args.config && args.config.nodeName) || '').trim();
+  const second = secondGpuFor(args.inputs.decodeDevices, node, codec);
+
+  const cpuDecode = !second
+    && String(args.inputs.cpuDecodeCodecs || '').toLowerCase().split(/[\s,;]+/).includes(codec);
+  let hwArgs;
+  if (second) {
+    hwArgs = ['-init_hw_device', `vaapi=va:${device}`, '-init_hw_device', `vaapi=dec:${second}`, '-hwaccel', 'vaapi',
+      '-hwaccel_device', 'dec', '-hwaccel_output_format', 'vaapi', '-filter_hw_device', 'va'];
+    log(`${codec} is decoded on ${second}`);
+  } else if (cpuDecode) {
+    hwArgs = ['-init_hw_device', `vaapi=va:${device}`, '-filter_hw_device', 'va'];
+  } else {
+    hwArgs = ['-init_hw_device', `vaapi=va:${device}`, '-hwaccel', 'vaapi', '-hwaccel_device', 'va',
       '-hwaccel_output_format', 'vaapi', '-filter_hw_device', 'va'];
+  }
+  const upload = /10/.test(String(video.pix_fmt || '')) ? 'p010' : 'nv12';
 
   const clipFile = `${getPluginWorkDir(args)}/size-check.mkv`;
 
@@ -286,6 +329,7 @@ const plugin = async (args) => {
   const encodeSize = async (t, denoise, qp) => {
     const chain = [];
     if (cpuDecode) chain.push('format=nv12,hwupload');
+    if (second) chain.push(`hwdownload,format=${upload},hwupload`);
     if (denoise) chain.push(`denoise_vaapi=denoise=${strength}`);
     await run(ffmpeg, ['-nostdin', '-v', 'error', '-y', ...hwArgs, '-ss', String(t), '-i', file, '-map', '0:v:0',
       ...(chain.length ? ['-vf', chain.join(',')] : []), '-frames:v', String(frames), '-c:v', 'hevc_vaapi',
