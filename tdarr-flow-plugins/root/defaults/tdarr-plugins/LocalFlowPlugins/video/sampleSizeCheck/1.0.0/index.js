@@ -419,7 +419,7 @@ const plugin = async (args) => {
     if (strength) chain.push(`denoise_vaapi=denoise=${strength}`);
     await run(ffmpeg, ['-nostdin', '-v', 'error', '-y', ...hwArgs, '-ss', String(t), '-i', file, '-map', '0:v:0',
       ...(chain.length ? ['-vf', chain.join(',')] : []), '-frames:v', String(frames), '-c:v', 'hevc_vaapi',
-      '-qp', String(qp), '-fps_mode', 'passthrough', clipFile]);
+      '-qp', String(qp), '-fps_mode', 'passthrough', '-noautoscale', clipFile]);
     const out = await run(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=size', '-of',
       'csv=p=0', clipFile]);
     let bytes = 0;
