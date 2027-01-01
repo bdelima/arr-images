@@ -344,6 +344,11 @@ const deviceFromInputArgs = (inputArgs) => {
 
 const FILTER_FLAG = '-filter:v:{outputTypeIndex}';
 
+// For GPU encodes, set on every output. Without it ffmpeg adds a software scaler that holds the output to the first
+// frame's size, and when the hardware decoder resets partway through a file and the filters are rebuilt, that scaler
+// cannot take GPU frames: "Impossible to convert between the formats" and the encode fails near the reset.
+const NO_AUTOSCALE = '-noautoscale';
+
 // the denoised reference for a working file; Run VMAF uses the same rule
 const referencePathFor = (file) => {
   const path = require('path');
@@ -441,7 +446,7 @@ const addDenoise = async (args, stream, encoder) => {
   stream.mapArgs = [
     '-filter_complex', `[0:${stream.index}]${chain.join(',')},split=2[dnref][dnmain]`,
     '-map', '[dnref]', '-c:v', encoder, isVaapi ? '-qp' : '-global_quality', refQuality,
-    '-fps_mode', 'passthrough', reference,
+    '-fps_mode', 'passthrough', NO_AUTOSCALE, reference,
     '-map', '[dnmain]',
   ];
   log(`denoising (${chain.join(',')}); also writing the reference (${encoder} ${refQuality}): ${reference}`);
@@ -634,6 +639,8 @@ const plugin = async (args) => {
             stream.outputArgs.push(FILTER_FLAG, VAAPI_UPLOAD_FILTER);
           }
         }
+
+        if (encoderProperties.isGpu) stream.outputArgs.push(NO_AUTOSCALE);
 
         if (denoise) {
           // eslint-disable-next-line no-await-in-loop
