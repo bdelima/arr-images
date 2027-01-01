@@ -31,6 +31,8 @@
  *
  * It also sets the Flow Variable user.tdarrSourceClass to the codec bucket (h264, hevc, av1, legacy, other), with
  * "-hdr" added for HDR/DoVi (Profile 4 and 5 included), which Tag Output Metadata writes into the TDARR_SOURCE_CLASS tag.
+ * When the probe data has a Dolby Vision record, its profile number goes into user.tdarrDoviProfile (the encoder plugins
+ * convert Profile 5). It is not cleared otherwise: the Muxer runs this plugin again on the encode, which has no record.
  */
 
 const LEGACY_CODECS = ['vc1', 'mpeg2video', 'mpeg4', 'vp8', 'wmv2', 'wmv3'];
@@ -143,6 +145,7 @@ const plugin = async (args) => {
   if (!args.variables) args.variables = {};
   if (!args.variables.user) args.variables.user = {};
   args.variables.user.tdarrSourceClass = hdrClass ? `${bucketName}-hdr` : bucketName;
+  if (doviProfile > 0) args.variables.user.tdarrDoviProfile = String(doviProfile);
   const profileNote = doviProfile > 0 ? `, Dolby Vision Profile ${doviProfile}` : '';
   args.jobLog(`Classify Source: source class ${args.variables.user.tdarrSourceClass}${profileNote} (output ${outputNumber})`);
 

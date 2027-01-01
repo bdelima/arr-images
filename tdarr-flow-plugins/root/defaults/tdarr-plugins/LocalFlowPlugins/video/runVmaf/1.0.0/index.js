@@ -987,22 +987,31 @@ const plugin = async (args) => {
   }
   // A denoised encode is scored against the denoised source Set Video Encoder saved, not against the noisy one.
   const flowVars = (args.variables && args.variables.user) || {};
-  if (String(flowVars.denoise) === 'true') {
+  // A Dolby Vision Profile 5 encode is scored the same way, against the converted source, denoised or not.
+  const denoisedEncode = String(flowVars.denoise) === 'true';
+  const convertedEncode = String(flowVars.tdarrDoviProfile) === '5';
+  if (denoisedEncode || convertedEncode) {
     // one naming rule and one completeness check, shared with the plugin that writes the file
     const enc = require('../../setVideoEncoderCpuDecode/1.0.0/index');
     const source = String(flowVars.videoOnlySource || '').trim() || wanted;
-    if (source === '') fail('this file was encoded with denoising, but there is no video-only source to find its reference by');
+    const how = denoisedEncode ? 'encoded with denoising' : 'converted from Dolby Vision Profile 5';
+    if (source === '') fail(`this file was ${how}, but there is no video-only source to find its reference by`);
     const denoised = enc.referencePathFor(source);
     const ffprobe = enc.ffprobeFor(args.ffmpegPath);
     const have = await enc.videoSecondsOf(ffprobe, denoised);
     const need = await enc.videoSecondsOf(ffprobe, source);
     // no falling back to another file here: the score would be meaningless
     if (!(have > 0) || have < need - 1) {
-      fail(`this file was encoded with denoising and its reference is ${have > 0 ? `only ${have} s of ${need} s` : 'missing'}: ${denoised}`);
+      fail(`this file was ${how} and its reference is ${have > 0 ? `only ${have} s of ${need} s` : 'missing'}: ${denoised}`);
     }
     reference = denoised;
-    referenceKind = 'denoised source';
-    log(`denoised encode: scoring against ${denoised}`);
+    if (convertedEncode) {
+      referenceKind = denoisedEncode ? 'converted and denoised source' : 'converted source';
+      log(`Dolby Vision Profile 5 encode: scoring against the ${referenceKind} ${denoised}`);
+    } else {
+      referenceKind = 'denoised source';
+      log(`denoised encode: scoring against ${denoised}`);
+    }
   }
   if (!reference || !fs.existsSync(reference)) fail(`the original file ${reference} does not exist on this node`);
   if (!fs.existsSync(distorted)) fail(`the working file ${distorted} does not exist on this node`);

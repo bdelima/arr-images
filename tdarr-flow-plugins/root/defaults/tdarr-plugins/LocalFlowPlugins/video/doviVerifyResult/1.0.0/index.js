@@ -11,7 +11,7 @@
  *
  * The working file is the injected MKV. It extracts the RPU and the HDR10+ JSON back out of it and checks:
  *   - the RPU frame count equals the source's, and for Profile 8 the RPU is byte-identical to the one injected (Profile
- *     7 was converted, so only the count is compared);
+ *     5 and 7 were converted, so only the count is compared);
  *   - the HDR10+ JSON is byte-identical to the one injected;
  *   - the MKV has the same number of video frames as the encode.
  * On a difference the injected MKV and the work files are removed.
@@ -249,7 +249,7 @@ const plugin = async (args) => {
   if (resultFrames !== Number(user.injFrames)) {
     return h.reject(`the result has ${Number.isFinite(resultFrames) ? resultFrames : 'an unreadable number of'} video frames, the encode had ${user.injFrames}`, 2);
   }
-  const parts = [user.injDv ? `dolby-vision-p${user.injProfile === 7 ? '7to8.1' : '8'}` : '', user.injHdr ? 'hdr10plus' : ''].filter((p) => p !== '');
+  const parts = [user.injDv ? `dolby-vision-p${{ 5: '5to8.1', 7: '7to8.1' }[user.injProfile] || '8'}` : '', user.injHdr ? 'hdr10plus' : ''].filter((p) => p !== '');
   user.tdarrInjected = parts.join('+');
   h.log(`read back from the result and compared: identical (${user.tdarrInjected}, ${resultFrames} frames)`);
   return h.leave(1);

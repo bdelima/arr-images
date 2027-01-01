@@ -9,15 +9,15 @@
  * (in the job's cache folder) and listed in user.injTemp, so Clean Up (or a failure) removes it. The working file is
  * the re-encode (HEVC, no RPU, no HDR10+); the Flow Variable videoOnlySource is the video-only MKV it was made from.
  *
- * Runs dovi_tool extract-rpu on the whole video-only source (with -m 2 for Profile 7, which converts the RPU to Profile
- * 8.1) and keeps the file in user.injRpu and its frame count in user.injRpuFrames.
+ * Runs dovi_tool extract-rpu on the whole video-only source (with -m 2 for Profile 7 and -m 3 for Profile 5, which convert
+ * the RPU to Profile 8.1) and keeps the file in user.injRpu and its frame count in user.injRpuFrames.
  *
  * Output 1: always (a failed extraction throws).
  */
 
 const details = () => ({
   name: 'Dolby Vision: Extract RPU From Source',
-  description: 'Extracts the Dolby Vision RPU of the whole video-only source (Profile 7 converted to 8.1) and counts its frames.',
+  description: 'Extracts the Dolby Vision RPU of the whole video-only source (Profiles 5 and 7 converted to 8.1) and counts its frames.',
   style: { borderColor: '#fc6ede' },
   tags: 'video',
   isStartPlugin: false,
@@ -207,7 +207,7 @@ const plugin = async (args) => {
   const source = h.needSource();
   const rpu = h.tmp('rpu.bin');
   const started = Date.now();
-  const r = await h.run('dovi_tool', [...(user.injMode === 2 ? ['-m', '2'] : []), 'extract-rpu', '-i', source, '-o', rpu], false, { file: source });
+  const r = await h.run('dovi_tool', [...(user.injMode === 2 || user.injMode === 3 ? ['-m', String(user.injMode)] : []), 'extract-rpu', '-i', source, '-o', rpu], false, { file: source });
   if (r.code !== 0) h.fail(`dovi_tool extract-rpu failed (exit ${r.code}): ${h.tail(r.text)}`);
   user.injRpu = rpu;
   user.injRpuFrames = await h.rpuFrameCount(rpu);

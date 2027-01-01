@@ -28,6 +28,10 @@
  *   user.sizeCheckOffset  the number of steps to add to the quality number. Set Quality With Tier Offset adds it on top
  *                         of the tier's offset; there is nothing to wire.
  *
+ * Dolby Vision Profile 5 files (Flow Variable user.tdarrDoviProfile is '5') are converted in every clip, plain and
+ * denoised, with the same filter the encoder uses, and are still compared with the source's packet sizes. CPU decoding
+ * and a second decode GPU fail the job for them.
+ *
  * It tests at "Baseline quality" whatever the library's quality tier is. The offset it finds is added on top of the tier's
  * own offset in the Encoder flow, so the tiers keep their spacing. "Baseline quality" must match Set Video Encoder's quality.
  * Files at or above "Skip from frame rate" are passed on unchecked.
@@ -382,6 +386,16 @@ const plugin = async (args) => {
     hwArgs = ['-init_hw_device', `vaapi=va:${device}`, '-hwaccel', 'vaapi', '-hwaccel_device', 'va',
       '-hwaccel_output_format', 'vaapi', '-filter_hw_device', 'va'];
   }
+  // Dolby Vision Profile 5: the same conversion as the encode (see Set Video Encoder (CPU Decode List))
+  const enc = require('../../setVideoEncoderCpuDecode/1.0.0/index');
+  const p5 = enc.isDoviProfile5(args.variables);
+  if (p5) {
+    if (second || cpuDecode) {
+      throw new Error('Sample Size Check: this file is Dolby Vision Profile 5, which cannot be decoded on the CPU or on a second GPU');
+    }
+    hwArgs = enc.doviP5InputArgs('vaapi', device);
+    log('Dolby Vision Profile 5: every clip is converted');
+  }
   const upload = /10/.test(String(video.pix_fmt || '')) ? 'p010' : 'nv12';
 
   const clipFile = `${getPluginWorkDir(args)}/size-check.mkv`;
@@ -414,6 +428,7 @@ const plugin = async (args) => {
   // bytes per frame of one encoded clip; strength 0 = no denoiser
   const encodeSize = async (t, strength, qp) => {
     const chain = [];
+    if (p5) chain.push(enc.doviP5Filter('vaapi'));
     if (cpuDecode) chain.push('format=nv12,hwupload');
     if (second) chain.push(`hwdownload,format=${upload},hwupload`);
     if (strength) chain.push(`denoise_vaapi=denoise=${strength}`);

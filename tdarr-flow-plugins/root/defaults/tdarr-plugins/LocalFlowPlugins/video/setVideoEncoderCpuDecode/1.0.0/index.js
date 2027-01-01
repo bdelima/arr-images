@@ -27,6 +27,14 @@
  * arguments are written into the stream's map arguments, so Tdarr's Execute plugin runs it unchanged, and the quality
  * plugins that follow change only the main encode.
  *
+ * Dolby Vision Profile 5. Only when the Flow Variable user.tdarrDoviProfile is '5' (Classify Source sets it). Profile 5
+ * video is IPTPQc2, not HDR10, so the picture is converted to BT.2020 PQ limited range on the GPU during the encode:
+ * tonemap_opencl with tonemap=none applies the Dolby Vision data and the frames stay on the card. The muxer's inject steps
+ * then add the RPU back as Profile 8.1. It works with hevc_vaapi on Linux and hevc_qsv on Windows (D3D11 decode); these
+ * commands were run by hand on both. Any other encoder, Linux QSV, CPU decoding, decoding on a second GPU, or an earlier
+ * -init_hw_device fails the job. The converted picture is always written as a reference for Run VMAF (the same file and
+ * rules as the denoised reference below), because a score against the Profile 5 source would mean nothing.
+ *
  * Why the CPU list. Hardware decoding is all or nothing in the Community plugin. A GPU that cannot decode a codec makes the whole encode
  * fail: the Arc A380 on naples-local cannot decode MPEG-4 Part 2 (XviD / DivX), so `-hwaccel vaapi` stops with "No support
  * for codec mpeg4 profile 15" and "Failed setup for format vaapi: hwaccel initialisation returned error" (job kyHtInq,
@@ -259,7 +267,7 @@ const details = () => ({
       type: 'number',
       defaultValue: '14',
       inputUI: { type: 'text' },
-      tooltip: 'Only for files marked for denoising: qp of the VMAF reference file (hevc_vaapi).',
+      tooltip: 'For files marked for denoising, and Dolby Vision Profile 5 files: qp of the VMAF reference file (hevc_vaapi).',
     },
     {
       label: 'QSV reference quality',
@@ -267,7 +275,7 @@ const details = () => ({
       type: 'number',
       defaultValue: '12',
       inputUI: { type: 'text' },
-      tooltip: 'Only for files marked for denoising: global_quality of the VMAF reference file (hevc_qsv).',
+      tooltip: 'For files marked for denoising, and Dolby Vision Profile 5 files: global_quality of the VMAF reference file (hevc_qsv).',
     },
   ],
   outputs: [
@@ -344,6 +352,30 @@ const deviceFromInputArgs = (inputArgs) => {
 
 const FILTER_FLAG = '-filter:v:{outputTypeIndex}';
 
+// Dolby Vision Profile 5 (see the header). Sample Size Check and Run VMAF use these too.
+const isDoviProfile5 = (variables) => String((variables && variables.user && variables.user.tdarrDoviProfile) || '') === '5';
+
+// api is 'vaapi' or 'qsv': the kind of frames the encoder takes. The source carries no colour tags, hence setparams.
+const doviP5Filter = (api) => 'setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,'
+  + 'hwmap=derive_device=opencl:mode=read,'
+  + 'tonemap_opencl=format=p010:p=bt2020:t=smpte2084:m=bt2020:r=tv:tonemap=none,'
+  + `hwmap=derive_device=${api}:mode=write:reverse=1,format=${api}`;
+
+// the device and decoding flags that go with doviP5Filter; device is the VAAPI render device (not used for QSV)
+const doviP5InputArgs = (api, device) => (api === 'vaapi'
+  ? ['-init_hw_device', `vaapi=va:${device}`, '-init_hw_device', 'opencl=ocl@va', '-filter_hw_device', 'ocl',
+    '-hwaccel', 'vaapi', '-hwaccel_device', 'va', '-hwaccel_output_format', 'vaapi']
+  : ['-init_hw_device', 'd3d11va=dx11:,vendor=0x8086', '-init_hw_device', 'qsv=qs@dx11', '-init_hw_device',
+    'opencl=ocl@dx11', '-filter_hw_device', 'qs', '-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11']);
+
+// 'vaapi' or 'qsv', or a thrown error for an encoder or system the Profile 5 conversion was not tested with
+const doviP5Api = (encoder) => {
+  if (encoder === 'hevc_vaapi' && process.platform === 'linux') return 'vaapi';
+  if (encoder === 'hevc_qsv' && process.platform === 'win32') return 'qsv';
+  throw new Error('Set Video Encoder (CPU Decode List): this file is Dolby Vision Profile 5, which can be converted with '
+    + `hevc_vaapi on Linux or hevc_qsv on Windows only, not "${encoder}" on ${process.platform}`);
+};
+
 // For GPU encodes, set on every output. Without it ffmpeg adds a software scaler that holds the output to the first
 // frame's size, and when the hardware decoder resets partway through a file and the filters are rebuilt, that scaler
 // cannot take GPU frames: "Impossible to convert between the formats" and the encode fails near the reset.
@@ -401,34 +433,36 @@ const within = (value, fallback, max) => {
   return Number.isFinite(n) && n >= 1 && n <= max ? n : fallback;
 };
 
-// adds the denoiser to a stream that has just been given its encoder, and the reference output while there is none
-const addDenoise = async (args, stream, encoder) => {
+// for a stream that has just been given its encoder, and is marked for denoising or is Dolby Vision Profile 5: adds the
+// denoiser, and the reference output while there is none
+const addReference = async (args, stream, encoder, { denoise, convert }) => {
   const log = (m) => args.jobLog(`Set Video Encoder (CPU Decode List): ${m}`);
   const command = args.variables.ffmpegCommand;
   const isVaapi = encoder === 'hevc_vaapi';
-  if (!isVaapi && encoder !== 'hevc_qsv') {
+  if (denoise && !isVaapi && encoder !== 'hevc_qsv') {
     throw new Error(`Set Video Encoder (CPU Decode List): this file needs denoising, which needs hevc_vaapi or hevc_qsv, `
       + `not "${encoder}"`);
   }
   const user = args.variables.user || {};
   const strength = isVaapi ? within(user.denoiseVaapi, 64, 64) : within(user.denoiseQsv, 100, 100);
 
-  // the upload filter of the CPU decode path comes before the denoiser
+  // the upload filter of the CPU decode path, or the Profile 5 conversion, comes before the denoiser
   const chain = [];
   const filterAt = stream.outputArgs.indexOf(FILTER_FLAG);
   if (filterAt !== -1) {
     chain.push(stream.outputArgs[filterAt + 1]);
     stream.outputArgs.splice(filterAt, 2);
   }
-  if (!isVaapi && !command.hardwareDecoding) {
+  if (denoise && !isVaapi && !command.hardwareDecoding) {
     // decoded on the CPU: vpp_qsv needs the frames on the GPU
     if (!command.overallInputArguments.includes('-init_hw_device')) {
       command.overallInputArguments.push('-init_hw_device', 'qsv=qs', '-filter_hw_device', 'qs');
     }
     chain.push('format=nv12,hwupload=extra_hw_frames=64');
   }
-  chain.push(isVaapi ? `denoise_vaapi=denoise=${strength}` : `vpp_qsv=denoise=${strength}`);
+  if (denoise) chain.push(isVaapi ? `denoise_vaapi=denoise=${strength}` : `vpp_qsv=denoise=${strength}`);
   command.shouldProcess = true;
+  const what = [convert ? 'converting Dolby Vision Profile 5' : '', denoise ? 'denoising' : ''].filter((w) => w).join(' and ');
 
   const input = args.inputFileObj._id;
   const reference = referencePathFor(input);
@@ -436,7 +470,7 @@ const addDenoise = async (args, stream, encoder) => {
   const have = await videoSecondsOf(ffprobe, reference);
   if (have > 0 && have >= (await videoSecondsOf(ffprobe, input)) - 1) {
     stream.outputArgs.push(FILTER_FLAG, chain.join(','));
-    log(`denoising (${chain.join(',')}); the reference is already there: ${reference}`);
+    log(`${what} (${chain.join(',')}); the reference is already there: ${reference}`);
     return;
   }
 
@@ -449,7 +483,7 @@ const addDenoise = async (args, stream, encoder) => {
     '-fps_mode', 'passthrough', NO_AUTOSCALE, reference,
     '-map', '[dnmain]',
   ];
-  log(`denoising (${chain.join(',')}); also writing the reference (${encoder} ${refQuality}): ${reference}`);
+  log(`${what} (${chain.join(',')}); also writing the reference (${encoder} ${refQuality}): ${reference}`);
 };
 
 const plugin = async (args) => {
@@ -493,6 +527,22 @@ const plugin = async (args) => {
   let initNoted = false;
   const denoise = String((args.variables.user && args.variables.user.denoise) || '') === 'true';
   let denoised = false;
+
+  // Dolby Vision Profile 5: everything it cannot be combined with fails here, before anything is added to the command
+  const p5 = isDoviProfile5(args.variables);
+  let p5Added = false;
+  let converted = false;
+  if (p5) {
+    const refuse = (why) => {
+      throw new Error(`Set Video Encoder (CPU Decode List): this file is Dolby Vision Profile 5, and ${why}`);
+    };
+    if (!hardwareDecodingInput) refuse('Hardware Decoding is off');
+    if (useSecond) refuse('"Decode on a second GPU" names its codec for this node');
+    if (cpuDecode) refuse('its codec is on the CPU Decode Codecs list');
+    if (initWasThere || args.variables.ffmpegCommand.streams.some((s) => (s.inputArgs || []).includes('-init_hw_device'))) {
+      refuse('the input arguments already hold -init_hw_device');
+    }
+  }
 
   for (let i = 0; i < args.variables.ffmpegCommand.streams.length; i += 1) {
     const stream = args.variables.ffmpegCommand.streams[i];
@@ -584,7 +634,14 @@ const plugin = async (args) => {
             + `not ${encoderProperties.encoder}`);
         }
 
-        if (hardwareDecoding) {
+        const p5Api = p5 ? doviP5Api(String(encoderProperties.encoder)) : '';
+        if (p5) {
+          if (!p5Added) {
+            const device = encodeDevice || deviceFromInputArgs(encoderProperties.inputArgs) || '/dev/dri/renderD128';
+            stream.inputArgs.push(...doviP5InputArgs(p5Api, device));
+            p5Added = true;
+          }
+        } else if (hardwareDecoding) {
           stream.inputArgs.push(...encoderInputArgs);
         }
 
@@ -642,10 +699,13 @@ const plugin = async (args) => {
 
         if (encoderProperties.isGpu) stream.outputArgs.push(NO_AUTOSCALE);
 
-        if (denoise) {
+        if (p5) stream.outputArgs.push(FILTER_FLAG, doviP5Filter(p5Api));
+
+        if (denoise || p5) {
           // eslint-disable-next-line no-await-in-loop
-          await addDenoise(args, stream, String(encoderProperties.encoder));
-          denoised = true;
+          await addReference(args, stream, String(encoderProperties.encoder), { denoise, convert: p5 });
+          denoised = denoise;
+          converted = p5;
         }
       }
     }
@@ -653,6 +713,10 @@ const plugin = async (args) => {
 
   if (denoise && !denoised) {
     throw new Error('Set Video Encoder (CPU Decode List): this file needs denoising, but no video stream is being encoded');
+  }
+
+  if (p5 && !converted) {
+    throw new Error('Set Video Encoder (CPU Decode List): this file is Dolby Vision Profile 5, but no video stream is being encoded');
   }
 
   return {
@@ -663,5 +727,5 @@ const plugin = async (args) => {
 };
 
 module.exports = {
-  details, plugin, parseCodecList, referencePathFor, ffprobeFor, videoSecondsOf,
+  details, plugin, parseCodecList, referencePathFor, ffprobeFor, videoSecondsOf, isDoviProfile5, doviP5Filter, doviP5InputArgs,
 };
