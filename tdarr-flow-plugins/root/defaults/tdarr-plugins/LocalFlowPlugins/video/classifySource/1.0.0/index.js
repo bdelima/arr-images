@@ -33,6 +33,11 @@
  * "-hdr" added for HDR/DoVi (Profile 4 and 5 included), which Tag Output Metadata writes into the TDARR_SOURCE_CLASS tag.
  * When the probe data has a Dolby Vision record, its profile number goes into user.tdarrDoviProfile (the encoder plugins
  * convert Profile 5). It is not cleared otherwise: the Muxer runs this plugin again on the encode, which has no record.
+ *
+ * The working file can have lost the record: the video-only MKV that Split Streams makes from an MP4 source has none. So
+ * when the working file has no record, the original file's probe data is read for one. user.tdarrDoviProfile is set from
+ * it either way; the source class and the output use it only when the working file is not tagged HDR, so that the
+ * converted encode, which is tagged HDR, is still classified as HDR and not as Profile 5.
  */
 
 const LEGACY_CODECS = ['vc1', 'mpeg2video', 'mpeg4', 'vp8', 'wmv2', 'wmv3'];
@@ -113,6 +118,17 @@ const plugin = async (args) => {
     }
   }
 
+  // The original file's record, for a working file that has none (see the header).
+  let originalProfile = 0;
+  const originalStreams = args?.originalLibraryFile?.ffProbeData?.streams;
+  if (doviProfile === 0 && Array.isArray(originalStreams)) {
+    const original = originalStreams.find((s) => s.codec_type === 'video' && doviProfileOf(s) > 0);
+    if (original) originalProfile = doviProfileOf(original);
+  }
+  const recordedProfile = doviProfile || originalProfile;
+  const fromOriginal = originalProfile > 0 && !isHdr;
+  if (fromOriginal) doviProfile = originalProfile;
+
   // Only HEVC and AV1 have the separate Profile 4/5 outputs.
   const separateProfile = SEPARATE_DOVI_PROFILES.includes(doviProfile) && (codecName === 'hevc' || codecName === 'av1');
 
@@ -145,8 +161,9 @@ const plugin = async (args) => {
   if (!args.variables) args.variables = {};
   if (!args.variables.user) args.variables.user = {};
   args.variables.user.tdarrSourceClass = hdrClass ? `${bucketName}-hdr` : bucketName;
-  if (doviProfile > 0) args.variables.user.tdarrDoviProfile = String(doviProfile);
-  const profileNote = doviProfile > 0 ? `, Dolby Vision Profile ${doviProfile}` : '';
+  if (recordedProfile > 0) args.variables.user.tdarrDoviProfile = String(recordedProfile);
+  const profileNote = doviProfile > 0
+    ? `, Dolby Vision Profile ${doviProfile}${fromOriginal ? ' (read from the original file)' : ''}` : '';
   args.jobLog(`Classify Source: source class ${args.variables.user.tdarrSourceClass}${profileNote} (output ${outputNumber})`);
 
   return {
