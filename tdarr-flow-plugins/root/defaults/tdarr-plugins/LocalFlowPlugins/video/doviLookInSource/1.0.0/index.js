@@ -15,8 +15,10 @@
  * Also fails the job (throws) when a tool is missing, the source or the working file is not there on this node, or the
  * working file's video is not HEVC.
  *
- * Dolby Vision Profile 7 is marked to be converted to Profile 8.1 (dovi_tool mode 2); Profile 8 is used as it is. Any
- * other Profile (4, 5, ...) leaves through output 5.
+ * Dolby Vision Profile 7 is marked to be converted to Profile 8.1 (dovi_tool mode 2), and so is Profile 5 (mode 3);
+ * Profile 8 is used as it is. Any other Profile (4, ...) leaves through output 5. So does a Profile 5 source whose working
+ * file is not the converted encode (BT.2020, PQ, limited range, no Profile 5 record): an 8.1 RPU on the unconverted
+ * picture would play with wrong colours.
  *
  * Output 1: neither Dolby Vision nor HDR10+: nothing to inject.
  * Output 2: HDR10+ only.
@@ -41,7 +43,7 @@ const details = () => ({
     { number: 2, tooltip: 'HDR10+ only' },
     { number: 3, tooltip: 'Dolby Vision only' },
     { number: 4, tooltip: 'Dolby Vision and HDR10+' },
-    { number: 5, tooltip: 'Dolby Vision profile not supported (Profile 4, 5, ...)' },
+    { number: 5, tooltip: 'Dolby Vision profile not supported (Profile 4, or an unconverted Profile 5)' },
   ],
 });
 
@@ -204,10 +206,22 @@ const plugin = async (args) => {
     h.log('no Dolby Vision RPU and no HDR10+ metadata in the source: nothing to inject');
     return h.leave(1);
   }
-  if (hasDv && profile !== 7 && profile !== 8) {
-    return h.reject(`Dolby Vision Profile ${profile || 'unknown'} is not supported (Profile 4 is rejected on purpose, Profile 5 is not built yet)`, 5);
+  if (hasDv && profile !== 5 && profile !== 7 && profile !== 8) {
+    return h.reject(`Dolby Vision Profile ${profile || 'unknown'} is not supported (Profile 4 is rejected on purpose)`, 5);
   }
-  user.injMode = hasDv && profile === 7 ? 2 : 0;
+  if (hasDv && profile === 5) {
+    const converted = video && video.color_primaries === 'bt2020' && video.color_transfer === 'smpte2084'
+      && video.color_range === 'tv'
+      && !(video.side_data_list || []).some((d) => d && Number(d.dv_profile) === 5);
+    if (!converted) {
+      return h.reject('the source is Dolby Vision Profile 5 and the working file is not a converted encode of it '
+        + '(it is not tagged BT.2020, PQ, limited range, or still says Profile 5), so the RPU is not injected', 5);
+    }
+  }
+  user.injMode = 0;
+  if (hasDv && profile === 7) user.injMode = 2;
+  if (hasDv && profile === 5) user.injMode = 3;
+  if (user.injMode === 3) h.log('Profile 5: the RPU will be converted to Profile 8.1 (dovi_tool mode 3)');
   if (user.injMode === 2) h.log('Profile 7: the RPU will be converted to Profile 8.1 (dovi_tool mode 2); the enhancement layer mapping is not kept');
   if (hasDv && hasHdr) return h.leave(4);
   return h.leave(hasDv ? 3 : 2);

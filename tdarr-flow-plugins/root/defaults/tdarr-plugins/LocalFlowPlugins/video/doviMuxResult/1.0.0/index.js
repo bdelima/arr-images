@@ -11,7 +11,10 @@
  *
  * Runs mkvmerge on the injected raw stream: the frame timestamps come from user.injTimestamps (the encode's), and the
  * colour values a raw stream cannot carry (matrix, range, transfer, primaries, mastering display, MaxCLL/MaxFALL) from
- * the encode's own probe data. Writes the MKV (user.injOutput) with the working file's own name, in an "inject" folder
+ * the encode's own probe data. For a Profile 5 source (user.injMode 3), which has no HDR10 values of its own, the
+ * mastering display and MaxCLL/MaxFALL come from the converted RPU instead (dovi_tool info -s): the L6 metadata, MaxFALL
+ * from the L1 content light level when L6 says 0, and the display primaries when L9 names DCI-P3 D65. A value the RPU
+ * does not settle (no L6 or several, MaxCLL 0, no L9 or another name) is left out and the log says so. Writes the MKV (user.injOutput) with the working file's own name, in an "inject" folder
  * inside the working file's folder, and it becomes the working file. The name matters: Tdarr names the file that
  * replaces the original after the working file, so a suffix such as "-injected" would end up in the library.
  * mkvmerge exit code 1 (warnings) is accepted.
@@ -205,6 +208,53 @@ const helpers = (args, label) => {
   };
 };
 
+// mkvmerge's HDR10 options from the text of "dovi_tool info -s" (dovi_tool 2.3.4, src/dovi/rpu_info.rs). notes says what
+// was left out and why.
+const hdr10FromRpuSummary = (text) => {
+  const lines = String(text || '').split(/\r?\n/);
+  const options = [];
+  const notes = [];
+
+  const l6 = [];
+  const at = lines.findIndex((l) => /^\s*L6 metadata/.test(l));
+  if (at !== -1) {
+    const value = /Mastering display: ([\d.]+)\/([\d.]+) nits\. MaxCLL: (\d+) nits, MaxFALL: (\d+) nits/;
+    // one entry is on the "L6 metadata:" line, several are on the lines under it
+    for (let i = at; i < lines.length; i += 1) {
+      const m = value.exec(lines[i]);
+      if (m) l6.push(m.slice(1).map(Number));
+      else if (i > at) break;
+    }
+  }
+  if (l6.length !== 1) {
+    notes.push(`${l6.length === 0 ? 'no L6 metadata' : `${l6.length} L6 entries`}: mastering display luminance, MaxCLL and MaxFALL left unset`);
+  } else {
+    const [min, max, cll, fall] = l6[0];
+    if (max > 0) options.push('--max-luminance', `0:${max}`, '--min-luminance', `0:${min}`);
+    else notes.push('L6 has no mastering display luminance: left unset');
+    if (cll > 0) options.push('--max-content-light', `0:${cll}`);
+    else notes.push('L6 MaxCLL is 0: MaxCLL left unset');
+    let maxFall = fall;
+    if (maxFall === 0) {
+      const l1 = /RPU content light level \(L1\):.*MaxFALL: ([\d.]+) nits/.exec(String(text));
+      maxFall = l1 ? Math.round(Number(l1[1])) : 0;
+    }
+    if (maxFall > 0) options.push('--max-frame-light', `0:${maxFall}`);
+    else notes.push('no MaxFALL in L6 or L1: left unset');
+  }
+
+  const l9 = /^\s*L9 MDP: (.*)$/m.exec(String(text));
+  // a count in brackets follows the name when not every frame has it
+  const name = l9 ? l9[1].trim().replace(/ \(\d+\)$/, '') : '';
+  if (name === 'DCI-P3 D65') {
+    options.push('--chromaticity-coordinates', '0:0.680,0.320,0.265,0.690,0.150,0.060',
+      '--white-colour-coordinates', '0:0.3127,0.3290');
+  } else {
+    notes.push(`${name === '' ? 'no L9 metadata' : `L9 names "${l9[1].trim()}"`}: display primaries and white point left unset`);
+  }
+  return { options, notes };
+};
+
 const plugin = async (args) => {
   const h = helpers(args, 'DoVi/HDR: Mux To MKV');
   const { user } = h;
@@ -225,7 +275,7 @@ const plugin = async (args) => {
     if (prim[video.color_primaries]) colour.push('--colour-primaries', `0:${prim[video.color_primaries]}`);
     const fr = (s) => { const [a, b] = String(s).split('/'); const d = b === undefined ? 1 : Number(b); return d ? Number(a) / d : NaN; };
     const side = (type) => (video.side_data_list || []).find((d) => d.side_data_type === type);
-    const md = side('Mastering display metadata');
+    const md = user.injMode === 3 ? undefined : side('Mastering display metadata');
     if (md) {
       const v = ['red_x', 'red_y', 'green_x', 'green_y', 'blue_x', 'blue_y', 'white_point_x', 'white_point_y', 'max_luminance', 'min_luminance'].map((k) => fr(md[k]));
       if (v.every((x) => Number.isFinite(x))) {
@@ -234,10 +284,18 @@ const plugin = async (args) => {
           '--max-luminance', `0:${v[8].toFixed(4)}`, '--min-luminance', `0:${v[9].toFixed(6)}`);
       }
     }
-    const cl = side('Content light level metadata');
+    const cl = user.injMode === 3 ? undefined : side('Content light level metadata');
     if (cl && Number.isFinite(Number(cl.max_content)) && Number.isFinite(Number(cl.max_average))) {
       colour.push('--max-content-light', `0:${Number(cl.max_content)}`, '--max-frame-light', `0:${Number(cl.max_average)}`);
     }
+  }
+  if (user.injMode === 3) {
+    const info = await h.run('dovi_tool', ['info', '-s', '-i', String(user.injRpu || '')], true);
+    if (info.code !== 0) h.fail(`dovi_tool info failed on the RPU (exit ${info.code}): ${h.tail(info.text)}`);
+    const hdr10 = hdr10FromRpuSummary(info.data);
+    hdr10.notes.forEach((n) => h.log(`Profile 5 HDR10 values: ${n}`));
+    h.log(`Profile 5 HDR10 values from the RPU: ${hdr10.options.join(' ') || 'none'}`);
+    colour.push(...hdr10.options);
   }
   // Same file name as the working file (without its extension, plus .mkv), in a folder of its own so it cannot overwrite
   // the working file mkvmerge reads from. The folder is inside the job's cache folder, which Tdarr removes with the job.
@@ -256,4 +314,4 @@ const plugin = async (args) => {
   return { outputFileObj: { _id: out }, outputNumber: 1, variables: args.variables };
 };
 
-module.exports = { details, plugin };
+module.exports = { details, plugin, hdr10FromRpuSummary };
