@@ -19,6 +19,11 @@
  * replaces the original after the working file, so a suffix such as "-injected" would end up in the library.
  * mkvmerge exit code 1 (warnings) is accepted.
  *
+ * With a timestamps file, mkvmerge declares a frame duration taken from the millisecond timestamps (42 ms for 23.976 and
+ * 24 fps, which reads as 23.81 fps), and --default-duration does not change it. So mkvpropedit writes the duration into
+ * the header afterwards, from the encode's frame rate. It is left as mkvmerge wrote it when the timestamps do not have
+ * that rate (a variable frame rate). The timestamps themselves are not touched.
+ *
  * Output 1: always (a failed mux throws).
  */
 
@@ -255,6 +260,24 @@ const hdr10FromRpuSummary = (text) => {
   return { options, notes };
 };
 
+// The encode's frame rate, when its frame timestamps agree with it: at least 99% of the steps from one frame to the next
+// are within 1 ms of one frame (the timestamps are whole milliseconds; a few gaps do not change what the rate is).
+// times are in ms. Returns { rate, ns } (the rate as ffprobe wrote it, one frame in nanoseconds), or null.
+const frameDuration = (rates, times) => {
+  if (times.length < 2) return null;
+  for (const rate of rates) {
+    const [a, b] = String(rate || '').split('/');
+    const fps = b === undefined ? Number(a) : Number(a) / Number(b);
+    if (Number.isFinite(fps) && fps > 0) {
+      const frame = 1000 / fps;
+      let near = 0;
+      for (let i = 1; i < times.length; i += 1) if (Math.abs(times[i] - times[i - 1] - frame) < 1) near += 1;
+      if (near >= 0.99 * (times.length - 1)) return { rate, ns: Math.round(frame * 1e6) };
+    }
+  }
+  return null;
+};
+
 const plugin = async (args) => {
   const h = helpers(args, 'DoVi/HDR: Mux To MKV');
   const { user } = h;
@@ -310,8 +333,17 @@ const plugin = async (args) => {
   const r = await h.run('mkvmerge', ['-o', out, ...colour, '--timestamps', `0:${tsFile}`, current], false, { mkvmerge: true });
   if (r.code > 1 || r.code === -1) h.fail(`mkvmerge failed (exit ${r.code}): ${h.tail(r.text)}`);
   h.drop(current);
+  const times = h.fs.readFileSync(tsFile, 'utf8').split('\n').filter((l) => l !== '' && !l.startsWith('#')).map(Number);
+  const duration = frameDuration(video ? [video.r_frame_rate, video.avg_frame_rate] : [], times);
+  if (duration) {
+    const edit = await h.run(String(args.mkvpropeditPath || 'mkvpropedit'), [out, '--edit', 'track:v1', '--set', `default-duration=${duration.ns}`]);
+    if (edit.code > 1 || edit.code === -1) h.fail(`mkvpropedit could not set the frame duration (exit ${edit.code}): ${h.tail(edit.text)}`);
+    h.log(`frame rate in the header set to ${duration.rate} fps (${duration.ns} ns a frame)`);
+  } else {
+    h.log('the encode has no constant frame rate that its timestamps agree with: frame rate in the header left as mkvmerge wrote it');
+  }
   h.log(`wrote ${out}; it is the working file now`);
   return { outputFileObj: { _id: out }, outputNumber: 1, variables: args.variables };
 };
 
-module.exports = { details, plugin, hdr10FromRpuSummary };
+module.exports = { details, plugin, hdr10FromRpuSummary, frameDuration };
